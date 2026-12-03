@@ -25,7 +25,8 @@ body {
   color: var(--text);
   font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background:
-    radial-gradient(1200px 500px at 50% -120px, #3a0a10cc, transparent 70%),
+    radial-gradient(1200px 500px at 50% -120px, #4a0912cc, transparent 70%),
+    linear-gradient(90deg, #460711dd 0%, #2a040966 2%, transparent 6%, transparent 94%, #2a040966 98%, #460711dd 100%),
     var(--bg);
   background-attachment: fixed;
 }
