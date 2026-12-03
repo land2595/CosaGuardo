@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 
@@ -372,7 +372,7 @@ class Requests:
                 "backdrop": item.get("backdrop"),
                 "platforms": item.get("platforms", []),
                 "stagioni": seasons if item["type"] == "tv" else None,
-                "richiesto_il": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "richiesto_il": datetime.now(UTC).isoformat(timespec="seconds"),
             }
             self.items.insert(0, req)
             self._save()
@@ -387,6 +387,49 @@ class Requests:
                 return False
             self._save()
             return True
+
+    def export_data(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self.items]
+
+    def restore(self, items: list) -> int:
+        if not isinstance(items, list):
+            raise TypeError("Formato delle richieste non valido.")
+        from .util import safe_url
+        restored: list[dict] = []
+        seen: set[str] = set()
+        for r in items:
+            if not isinstance(r, dict):
+                continue
+            item_id = r.get("id")
+            if not isinstance(item_id, str) or not re.match(r"^(movie|tv)-\d+$", item_id) or item_id in seen:
+                continue
+            kind, _, tmdb = item_id.partition("-")
+            if not r.get("title"):
+                continue
+            seen.add(item_id)
+            stagioni = r.get("stagioni")
+            if kind == "tv" and isinstance(stagioni, list):
+                stagioni = sorted({s for s in stagioni if isinstance(s, int) and s > 0})
+            else:
+                stagioni = None
+            restored.append({
+                "id": item_id,
+                "type": kind,
+                "tmdb_id": int(tmdb),
+                "tvdb_id": r.get("tvdb_id") if isinstance(r.get("tvdb_id"), int) else None,
+                "title": str(r["title"]),
+                "year": str(r.get("year") or "")[:4] or None,
+                "poster": safe_url(r.get("poster")),
+                "backdrop": safe_url(r.get("backdrop")),
+                "platforms": [p for p in (r.get("platforms") or []) if isinstance(p, str)],
+                "stagioni": stagioni,
+                "richiesto_il": str(r.get("richiesto_il") or datetime.now(UTC).isoformat(timespec="seconds")),
+            })
+        with self._lock:
+            self.items = restored
+            self._save()
+            return len(restored)
 
     def _save(self) -> None:
         try:

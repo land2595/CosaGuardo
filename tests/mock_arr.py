@@ -114,7 +114,7 @@ def series(tvdbId: int | None = None, x_api_key: str = Header(None)):
 def series_lookup(term: str, x_api_key: str = Header(None)):
     _check(x_api_key)
     tvdb = int(term.split(":")[1])
-    seasons = [{"seasonNumber": n, "monitored": False} for n in range(0, 4)]
+    seasons = [{"seasonNumber": n, "monitored": False} for n in range(4)]
     return [{"title": f"Serie {tvdb}", "tvdbId": tvdb, "year": 2026, "titleSlug": f"serie-{tvdb}", "seasons": seasons}]
 
 

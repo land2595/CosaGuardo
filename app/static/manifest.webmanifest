@@ -1,0 +1,18 @@
+{
+  "name": "CosaGuardo",
+  "short_name": "CosaGuardo",
+  "description": "Film e serie TV appena usciti sulle piattaforme di streaming italiane.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07070a",
+  "theme_color": "#07070a",
+  "lang": "it",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

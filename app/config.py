@@ -25,6 +25,9 @@ PLATFORMS: dict[str, dict] = {
     "netflix": {"name": "Netflix", "color": "#E50914", "match": ["netflix"]},
     "prime": {"name": "Prime Video", "color": "#00A8E1", "match": ["amazon prime video", "prime video"]},
     "disney": {"name": "Disney+", "color": "#113CCF", "match": ["disney plus", "disney+"]},
+    "hbomax": {"name": "HBO Max", "color": "#5822B4", "match": [
+        "hbo max", "=max", "max amazon channel", "max standard", "max basic", "max with ads",
+    ]},
     "paramount": {"name": "Paramount+", "color": "#0064FF", "match": ["paramount plus", "paramount+"]},
     "sky": {"name": "Sky / NOW", "color": "#00C8B4", "match": ["sky go", "now tv", "sky "]},
     "apple": {"name": "Apple TV+", "color": "#A2AAAD", "match": ["apple tv plus", "apple tv+"]},

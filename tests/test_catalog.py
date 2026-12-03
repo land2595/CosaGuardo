@@ -18,6 +18,16 @@ def test_match_platform():
     assert match_platform("Apple TV Plus", ALL) == "apple"
     assert match_platform("Now TV", ALL) == "sky"
     assert match_platform("Sky Go", ALL) == "sky"
+    assert match_platform("HBO Max", ALL) == "hbomax"
+    assert match_platform("HBO Max Amazon Channel", ALL) == "hbomax"
+    assert match_platform("Max", ALL) == "hbomax"
+    assert match_platform("Max Amazon Channel", ALL) == "hbomax"
+    assert match_platform("Cinemax", ALL) is None
+    assert match_platform("Showmax", ALL) is None
+    assert match_platform("Maxdome", ALL) is None
+    assert match_platform("Discovery+", ALL) == "discovery"
+    assert match_platform("Discovery+ Amazon Channel", ALL) == "discovery"
+    assert match_platform("Discovery Plus", ALL) == "discovery"
     assert match_platform("Netflix", ["prime"]) is None
 
 

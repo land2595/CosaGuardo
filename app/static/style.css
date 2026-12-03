@@ -30,16 +30,6 @@ body {
   background-attachment: fixed;
 }
 
-/* Sipario rosso ai lati */
-body::before {
-  content: ""; position: fixed; inset: 0; z-index: 6; pointer-events: none;
-  background:
-    linear-gradient(90deg, #3a050cdd 0, #2a040966 1.6%, transparent 3.4%, transparent 96.6%, #2a040966 98.4%, #3a050cdd 100%),
-    repeating-linear-gradient(90deg, #0000 0 10px, #0000003a 10px 16px);
-  -webkit-mask: linear-gradient(90deg, #000 0 3.4%, transparent 3.4% 96.6%, #000 96.6%);
-          mask: linear-gradient(90deg, #000 0 3.4%, transparent 3.4% 96.6%, #000 96.6%);
-}
-
 /* Grana della pellicola */
 .grain {
   position: fixed; inset: -50%; z-index: 100; pointer-events: none; opacity: .06;
@@ -485,7 +475,8 @@ dialog::backdrop { background: #000c; backdrop-filter: blur(6px); }
 .req-status.assente, .req-status.sconosciuto { color: var(--muted); }
 .req-empty { text-align: center; padding: 70px 20px; color: var(--muted); }
 .req-empty h3 { font-family: var(--display); font-weight: 400; font-size: 34px; letter-spacing: .04em; color: var(--text); margin: 0 0 8px; }
-body.view-richieste .hero, body.view-richieste .chips, body.view-richieste .genres, body.view-richieste .periods { display: none !important; }
+body.view-richieste .hero, body.view-richieste .periods { display: none !important; }
+body.lista-no-filters .chips, body.lista-no-filters .genres { display: none !important; }
 
 .d-links { margin: 18px 0 0; display: flex; gap: 18px; flex-wrap: wrap; font-weight: 600; font-size: 14px; }
 
@@ -506,7 +497,6 @@ footer p { margin: 4px 0; }
   .chips::-webkit-scrollbar { display: none; }
   .chip { flex: none; width: 158px; scroll-snap-align: start; }
   .hover-info { display: none; }
-  body::before { display: none; }
   .hero-dots { left: 50%; right: auto; transform: translateX(-50%); bottom: 14px; }
   .grid { grid-template-columns: repeat(2, 1fr); gap: 22px 12px; }
   .grid.ranked { grid-template-columns: 1fr 1fr; }
@@ -1113,3 +1103,59 @@ dialog.person { width: min(980px, calc(100vw - 24px)); }
   .mem-row { grid-template-columns: 1fr; gap: 2px; }
   .mem-meta { display: none; }
 }
+
+/* ---------------------------- strumenti filtro, regia/creatori e backup */
+
+.filter-tools {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto;
+}
+.filter-toggle, .filter-sort, .filter-random {
+  cursor: pointer; padding: 8px 14px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600;
+  color: var(--muted); background: var(--panel); border: 1px solid var(--line);
+  transition: color .2s, border-color .2s, background .2s, transform .15s;
+}
+.filter-toggle:hover, .filter-sort:hover, .filter-random:hover { color: var(--text); border-color: #ffffff38; }
+.filter-toggle.on {
+  color: #062014; border-color: transparent;
+  background: linear-gradient(180deg, #7ee2b0, #3ecf8e);
+  box-shadow: 0 4px 14px #3ecf8e33;
+}
+.filter-sort { color: var(--text); outline: none; padding-right: 26px; }
+.filter-sort:focus { border-color: var(--gold-2); }
+.filter-random {
+  color: var(--gold); border-color: #f3c46355; background: #f3c46312;
+}
+.filter-random:hover {
+  color: #1a1206; border-color: transparent; transform: translateY(-1px);
+  background: linear-gradient(180deg, #ffe2a0, var(--gold) 55%, var(--gold-2));
+  box-shadow: 0 4px 16px #f3c46344;
+}
+
+.d-crew {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px;
+}
+.d-crew-label {
+  font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.crew-chip {
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+  padding: 4px 12px 4px 5px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600;
+  color: var(--text); background: #ffffff0d; border: 1px solid #ffffff22;
+  transition: border-color .2s, color .2s, transform .15s;
+}
+.crew-chip:hover, .crew-chip:focus-visible { border-color: var(--gold); color: var(--gold); transform: translateY(-1px); }
+.crew-chip img, .crew-chip .crew-ini {
+  width: 24px; height: 24px; border-radius: 50%; object-fit: cover; flex: none;
+}
+.crew-chip .crew-ini {
+  display: grid; place-items: center; background: #26262f; font-size: 10.5px; font-weight: 800; color: var(--gold);
+}
+
+.a-backup-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+.a-file-btn { position: relative; overflow: hidden; }
+.a-file-btn input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+@media (max-width: 720px) {
+  .filter-tools { margin-left: 0; width: 100%; }
+}
+

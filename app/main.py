@@ -4,26 +4,25 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-
 from pydantic import BaseModel, Field
 
 from .admin import SERVICES, Admin, PinError
 from .arr import ASSENTE, SCONOSCIUTO, ArrError, Radarr, Requests, Sonarr
 from .catalog import CATEGORIES, Catalog, TMDBError
+from .config import settings
 from .consigli import DEFAULT_MODEL, DEFAULT_OPENAI_URL, MODELS, PROVIDERS, AiError, Consigli
 from .gusti import ID_RE, Gusti, GustiError
 from .liste import LISTE, Liste, ListeError
-from .profilo import Profilo
-from .yamtrack import Yamtrack, YamtrackError
 from .plex import Plex, PlexError
+from .profilo import Profilo
 from .rotten import OmdbError
-from .config import settings
+from .yamtrack import Yamtrack, YamtrackError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -255,7 +254,7 @@ async def _none():
 
 
 def _today() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
+    return datetime.now(UTC).date().isoformat()
 
 
 async def _plex_find(kind: str, tmdb_id: int, tvdb_id: int | None = None) -> dict | None:
@@ -433,9 +432,19 @@ def _lista(nome: str) -> str:
     return nome
 
 
+_FRESH_LIST_FIELDS = ("platforms", "watch_link", "voti", "rating", "votes", "categorie", "genres")
+
+
+def _fresh_list_item(it: dict) -> dict:
+    live = catalog.find_item(it["id"])
+    if not live:
+        return it
+    return it | {k: live[k] for k in _FRESH_LIST_FIELDS if k in live and live[k] is not None}
+
+
 @app.get("/api/liste")
 def get_liste():
-    return {nome: liste.items(nome) for nome in LISTE}
+    return {nome: [_fresh_list_item(it) for it in liste.items(nome)] for nome in LISTE}
 
 
 @app.put("/api/liste/{nome}/{item_id}")
@@ -583,7 +592,8 @@ def _start_generation() -> None:
 def _suggeriti_state() -> dict:
     d = consigli.data
     return {"titoli": d.get("titoli", []), "generato": d.get("generato"), "fonte": d.get("fonte"),
-            "errore": d.get("errore"), "in_corso": consigli.running, "ai": consigli.configured,
+            "errore": d.get("errore"), "in_corso": consigli.running, "fase": consigli.stage,
+            "ai": consigli.configured,
             "yamtrack": yamtrack.configured, "visti": _visti_sources(), "modello": d.get("modello"),
             "gusti": len(gusti.items),
             "da_aggiornare": _stale(), "profilo": profilo.public()}
@@ -1015,6 +1025,48 @@ async def post_admin_tag(body: NuovoTag, _: str = Depends(require_admin)):
         raise HTTPException(502, str(e)) from e
 
 
+class BackupDati(BaseModel):
+    versione: int | None = None
+    gusti: dict | None = None
+    liste: dict | None = None
+    profilo: dict | None = None
+    richieste: list | None = None
+
+
+@app.get("/api/admin/backup")
+def get_admin_backup(_: str = Depends(require_admin)):
+    """Esporta i dati personali (gusti, liste, profilo AI e richieste). Nessuna chiave o PIN."""
+    return {
+        "versione": 1,
+        "esportato_il": datetime.now(UTC).isoformat(timespec="seconds"),
+        "gusti": gusti.export_data(),
+        "liste": liste.export_data(),
+        "profilo": profilo.export_data(),
+        "richieste": requests.export_data(),
+    }
+
+
+@app.post("/api/admin/backup")
+def post_admin_backup(body: BackupDati, _: str = Depends(require_admin)):
+    """Ripristina gusti, liste, profilo AI e richieste da un file di backup."""
+    if body.gusti is None and body.liste is None and body.profilo is None and body.richieste is None:
+        raise HTTPException(400, "Il file di backup non contiene dati da ripristinare.")
+    restored: dict = {}
+    try:
+        if body.gusti is not None:
+            restored["gusti"] = gusti.restore(body.gusti)
+        if body.liste is not None:
+            restored["liste"] = liste.restore(body.liste)
+        if body.profilo is not None:
+            profilo.restore(body.profilo)
+            restored["profilo"] = True
+        if body.richieste is not None:
+            restored["richieste"] = requests.restore(body.richieste)
+    except (GustiError, ListeError, ValueError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True, "ripristinati": restored}
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
@@ -1031,7 +1083,7 @@ async def cache_headers(request: Request, call_next):
 
 
 _INDEX_HTML = re.sub(
-    r'(/static/[\w./-]+\.(?:css|js|svg))"',
+    r'(/static/[\w./-]+\.(?:css|js|svg|webmanifest))"',
     rf'\1?v={ASSET_VERSION}"',
     (STATIC / "index.html").read_text(encoding="utf-8"),
 )

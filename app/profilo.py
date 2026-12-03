@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .util import atomic_write_json
 
@@ -25,7 +25,7 @@ HISTORY_MAX = 1500    # titoli suggeriti ricordati
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 class Profilo:
@@ -93,6 +93,43 @@ class Profilo:
     def reset_history(self) -> None:
         with self._lock:
             self.data["storico"] = []
+            self._save()
+
+    def export_data(self) -> dict:
+        with self._lock:
+            return {
+                "testo": self.data.get("testo") or "",
+                "aggiornato": self.data.get("aggiornato"),
+                "autore": self.data.get("autore"),
+                "storico": [dict(h) for h in self.data.get("storico") or []],
+                "versione": VERSION,
+            }
+
+    def restore(self, data: dict) -> None:
+        if not isinstance(data, dict):
+            raise TypeError("Formato del profilo non valido.")
+        text = "\n".join(line.rstrip() for line in str(data.get("testo") or "").strip().splitlines())[:TEXT_MAX]
+        author = data.get("autore") if data.get("autore") in ("ai", "utente") else ("utente" if text else None)
+        storico = []
+        seen: set[str] = set()
+        for h in data.get("storico") or []:
+            if isinstance(h, dict) and isinstance(h.get("id"), str) and h["id"] not in seen:
+                seen.add(h["id"])
+                storico.append({
+                    "id": h["id"],
+                    "title": h.get("title"),
+                    "year": h.get("year"),
+                    "type": h.get("type"),
+                    "data": h.get("data"),
+                })
+        with self._lock:
+            self.data = {
+                "testo": text,
+                "aggiornato": data.get("aggiornato") if text else None,
+                "autore": author if text else None,
+                "storico": storico[-HISTORY_MAX:],
+                "versione": VERSION,
+            }
             self._save()
 
     def _save(self) -> None:

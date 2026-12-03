@@ -2,7 +2,7 @@
 
 **Le ultime uscite in streaming in Italia, in un unico posto.**
 
-CosaGuardo raccoglie i film e le serie TV appena usciti sulle piattaforme italiane (Netflix, Prime Video, Disney+, Sky/NOW, Paramount+, Apple TV+, TimVision, RaiPlay, Mediaset Infinity, discovery+) e li mostra in un'interfaccia in stile sala cinematografica.
+CosaGuardo raccoglie i film e le serie TV appena usciti sulle piattaforme italiane (Netflix, Prime Video, Disney+, HBO Max, Sky/NOW, Paramount+, Apple TV+, TimVision, RaiPlay, Mediaset Infinity, discovery+) e li mostra in un'interfaccia in stile sala cinematografica.
 
 - **Solo il catalogo italiano**: regione `IT`, titoli, trame e generi in italiano.
 - **Nessun doppione**: un titolo disponibile su più piattaforme compare una sola volta, con il logo di ciascuna piattaforma.
@@ -11,20 +11,21 @@ CosaGuardo raccoglie i film e le serie TV appena usciti sulle piattaforme italia
 - **Prossimamente**: i film e le serie in arrivo sulle piattaforme italiane nei prossimi 60 giorni, con la data di uscita e un calendario per settimana e per mese.
 - **I migliori**: la classifica dei film e delle serie migliori di un anno (es. il 2024) o degli ultimi 3, 5 o 10 anni, già disponibili in Italia e con la scheda in italiano, **ordinati per voto di Rotten Tomatoes** (con una chiave gratuita OMDb; senza, si usa il voto IMDb). I contenuti per bambini (animazione e film per famiglie, serie per bambini) sono esclusi, ma con **＋ Includi contenuti per bambini** li aggiungi alla classifica.
 - **Bambini**: i film e le serie più popolari adatti ai bambini fino a 12 anni.
-- Filtri per film o serie, per **categoria** (commedia, avventura, azione, animazione...) e per piattaforma in tutte le sezioni, ricerca per titolo, schede con trama, voto e link "dove guardarlo".
+- Filtri per film o serie, per **categoria** (commedia, avventura, azione, animazione...) e per piattaforma in tutte le sezioni (compresa la watchlist), ricerca per titolo, **ordinamento** (predefinito, voto, data, titolo), **Nascondi già visti**, pulsante **🎲 A caso** per scegliere un titolo tra quelli filtrati, schede con trama, voto e link "dove guardarlo".
 - Le serie hanno un'etichetta che dice cosa c'è di nuovo: *Nuova serie*, *Nuova stagione* o *Nuovi episodi*.
-- **Generi e attori principali** nella scheda di ogni titolo. Tocca un attore per vedere **tutti i film e le serie** in cui ha recitato, dal più recente, e aprire la scheda di ognuno.
+- **Generi, regia/creatori e attori principali** nella scheda di ogni titolo. Tocca un attore o regista per vedere **tutti i film e le serie** in cui ha lavorato, dal più recente, e aprire la scheda di ognuno.
+- **Link diretti e tasto Indietro**: ogni sezione, titolo (`#titolo/...`) e persona (`#persona/...`) ha un indirizzo condivisibile e supporta il tasto Indietro del browser. Installabile su telefono come **PWA** (*Aggiungi a schermata Home*).
 - **Trailer** nella scheda di ogni titolo, in italiano quando c'è.
 - **Richieste**: un pulsante "Richiedi" manda i film a **Radarr** e le serie a **Sonarr**, che li cercano e li scaricano. Per le serie scegli se richiedere tutte le stagioni o solo alcune. La sezione *Le mie liste → Richieste* mostra lo stato di ognuna, il progresso del download con il tempo rimanente e gli episodi scaricati per stagione.
 - **Plex**: se colleghi il tuo server Plex, CosaGuardo segna i titoli che hai già, mostra stagione per stagione quanti episodi hai e apre il titolo in Plex con un clic.
-- **Menu admin con PIN**: dall'ingranaggio in alto a destra scegli i tag di Sonarr e Radarr da applicare ai titoli che aggiungi, il profilo di qualità e la cartella.
+- **Menu admin con PIN**: dall'ingranaggio in alto a destra scegli i tag di Sonarr e Radarr da applicare ai titoli che aggiungi, il profilo di qualità, la cartella e il **backup/ripristino** JSON dei dati personali.
 - **Stato della serie**: la scheda di ogni serie dice quando esce la prossima stagione (o il prossimo episodio) oppure se la serie è terminata o cancellata.
 - **Voti IMDb e Rotten Tomatoes con la media**: ogni locandina mostra la media dei due voti (in decimi), la scheda li mostra tutti e tre.
-- **Watchlist**: dalla scheda di un titolo scegli se richiederlo subito o metterlo nella watchlist con **＋ Watchlist**, tra le cose che vorresti vedere. Lo ritrovi in *Le mie liste → Da vedere*, con il pulsante per richiederlo quando vuoi.
+- **Watchlist**: dalla scheda di un titolo scegli se richiederlo subito o metterlo nella watchlist con **＋ Watchlist**, tra le cose che vorresti vedere. Lo ritrovi in *Le mie liste → Da vedere*, con i filtri per piattaforma e categoria (aggiornati dal catalogo attuale) e il pulsante per richiederlo quando vuoi.
 - **Non mi interessa**: i film e le serie che sicuramente non guarderai spariscono da tutte le sezioni e non ti vengono più suggeriti. Si ripristinano da *Le mie liste → Ignorati*.
 - **Cancella**: in *Le mie liste → Richieste* puoi togliere i titoli già richiesti per fare pulizia. Viene tolto solo dalla schermata di CosaGuardo: Plex, Radarr e Sonarr non vengono toccati.
 - **Il tuo giudizio**: metti *mi piace* a film e serie, dai un voto da 0 a 5 stelle e scrivi nelle note cosa ti è piaciuto. Con l'AI collegata, **✦ Suggerisci con l'AI** propone tre note brevissime (al massimo 20 parole) da aggiungere con un tocco; parte solo quando premi il pulsante.
-- **Suggeriti per te**: film e serie degli ultimi 50 anni scelti per te da un'AI in base a mi piace, voti e note, ognuno con il motivo. Puoi usare **Claude** (Anthropic) o qualsiasi servizio con API compatibile OpenAI, come **OpenRouter**, OpenAI o un server locale. Senza chiave usa i titoli consigliati da TMDB.
+- **Suggeriti per te**: film e serie degli ultimi 50 anni scelti per te da un'AI in base a mi piace, voti e note, ognuno con il motivo e avanzamento live durante la generazione. Puoi usare **Claude** (Anthropic) o qualsiasi servizio con API compatibile OpenAI, come **OpenRouter**, OpenAI o un server locale. Senza chiave usa i titoli consigliati da TMDB.
 - **Già visti da Yamtrack e/o Plex**: i titoli già visti vengono segnati, non ti vengono suggeriti di nuovo e i tuoi voti aiutano a capire i tuoi gusti. Puoi usare solo Yamtrack, solo Plex o tutti e due.
 
 ![Home](docs/home.png)
@@ -187,7 +188,7 @@ Tutte le opzioni sono variabili d'ambiente (`-e NOME=valore` con `docker run`, o
 | `REFRESH_MINUTES` | `60` | Ogni quanti minuti aggiornare il catalogo. |
 | `MOVIE_DAYS` | `90` | Un film è "uscita recente" se è uscito negli ultimi N giorni. |
 | `TV_DAYS` | `30` | Una serie è "uscita recente" se ha avuto episodi negli ultimi N giorni. |
-| `PLATFORMS` | tutte | Piattaforme da mostrare, separate da virgola: `netflix,prime,disney,paramount,sky,apple,timvision,raiplay,mediaset,discovery`. |
+| `PLATFORMS` | tutte | Piattaforme da mostrare, separate da virgola: `netflix,prime,disney,hbomax,paramount,sky,apple,timvision,raiplay,mediaset,discovery`. |
 | `PAGES` | `5` | Pagine di risultati lette da TMDB per ogni ricerca (20 titoli per pagina). |
 | `REGION` / `LANGUAGE` | `IT` / `it-IT` | Paese del catalogo e lingua dei metadati. |
 | `RADARR_URL` / `RADARR_API_KEY` | | Indirizzo e chiave API di Radarr, per richiedere i film. |
@@ -266,6 +267,7 @@ Per i titoli **in arrivo** TMDB non sa ancora su quale piattaforma usciranno. Co
 | `GET /api/visti` | I titoli già visti (da Yamtrack e/o Plex), con stato, voto e fonte. |
 | `GET` / `PUT /api/admin/ai`, `POST /api/admin/ai/modelli` | Servizio, chiave e modello dell'AI; elenco dei modelli di un servizio compatibile OpenAI (serve il token). |
 | `GET` / `PUT /api/admin/yamtrack`, `GET` / `PUT /api/admin/visti` | Collegamento a Yamtrack e fonti dei titoli già visti (serve il token). |
+| `GET` / `POST /api/admin/backup` | Esporta e ripristina i dati personali (giudizi, liste, profilo AI, richieste) in JSON (serve il token; esclude PIN, chiavi e password). |
 | `POST /api/chiave` | Imposta la chiave TMDB (solo se non è ancora configurata). |
 | `GET /health` | Controllo di salute per Docker. |
 
@@ -275,7 +277,8 @@ Per i titoli **in arrivo** TMDB non sa ancora su quale piattaforma usciranno. Co
 git clone https://github.com/land2595/cosaguardo.git && cd cosaguardo
 docker build -t cosaguardo .        # immagine locale
 
-pip install -r requirements.txt pytest
+pip install -r requirements.txt pytest ruff
+ruff check app tests
 pytest -q tests
 
 # Prova senza chiave e senza rete, con finti TMDB, Radarr e Sonarr
@@ -310,7 +313,7 @@ app/
   consigli.py    "Suggeriti per te" (Claude, API OpenAI-compatibili, TMDB)
   util.py        scritture atomiche JSON, normalizzazione e sanitizzazione URL
   main.py        server FastAPI e aggiornamento periodico
-  static/        interfaccia (HTML, CSS, JS, font)
+  static/        interfaccia (HTML, CSS, manifest PWA, moduli ES app/state/detail/admin, font)
 tests/           test e server finti (TMDB, Radarr, Sonarr, Plex, Yamtrack)
 ```
 

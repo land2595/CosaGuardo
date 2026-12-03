@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .gusti import ID_RE, SCHEDA
 from .util import atomic_write_json, sanitize_scheda
@@ -66,7 +66,7 @@ class Liste:
             if not entry.get("title"):
                 raise ListeError("Manca il titolo.")
             entry["aggiunto_il"] = self.data[nome].get(item_id, {}).get("aggiunto_il") or \
-                datetime.now(timezone.utc).isoformat(timespec="seconds")
+                datetime.now(UTC).isoformat(timespec="seconds")
             for other in LISTE:
                 if other != nome:
                     self.data[other].pop(item_id, None)
@@ -82,6 +82,42 @@ class Liste:
                 return False
             self._save()
             return True
+
+    def export_data(self) -> dict:
+        with self._lock:
+            return {nome: {k: dict(v) for k, v in self.data[nome].items()} for nome in LISTE}
+
+    def restore(self, data: dict) -> dict[str, int]:
+        if not isinstance(data, dict):
+            raise ListeError("Formato delle liste non valido.")
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        restored: dict[str, dict] = {nome: {} for nome in LISTE}
+        seen: set[str] = set()
+        for nome in LISTE:
+            raw = data.get(nome)
+            if isinstance(raw, list):
+                pairs = [(e.get("id"), e) for e in raw if isinstance(e, dict)]
+            elif isinstance(raw, dict):
+                pairs = list(raw.items())
+            else:
+                continue
+            for item_id, val in pairs:
+                if not isinstance(item_id, str) or not ID_RE.match(item_id) or not isinstance(val, dict):
+                    continue
+                if item_id in seen:
+                    continue
+                entry = sanitize_scheda(val, SCHEDA)
+                kind, _, tmdb = item_id.partition("-")
+                entry |= {"id": item_id, "type": kind, "tmdb_id": int(tmdb)}
+                if not entry.get("title"):
+                    continue
+                entry["aggiunto_il"] = str(val.get("aggiunto_il") or now)
+                restored[nome][item_id] = entry
+                seen.add(item_id)
+        with self._lock:
+            self.data = restored
+            self._save()
+            return {nome: len(restored[nome]) for nome in LISTE}
 
     def _save(self) -> None:
         try:

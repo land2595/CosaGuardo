@@ -17,12 +17,13 @@ import os
 import re
 import time
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import anthropic
 import httpx
 
-from .util import atomic_write_json, norm as _norm
+from .util import atomic_write_json
+from .util import norm as _norm
 
 log = logging.getLogger("consigli")
 
@@ -101,7 +102,7 @@ class AiError(RuntimeError):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def _names(items: list[dict]) -> str:
@@ -259,7 +260,7 @@ def clean_profile(text: str, gusti: list[dict]) -> str:
 
 def _salvage(text: str, key: str) -> dict | None:
     """Da una risposta JSON interrotta a meta' recupera i titoli completi (e la memoria, se c'e')."""
-    m = re.search(r'"%s"\s*:\s*\[' % re.escape(key), text or "")
+    m = re.search(rf'"{re.escape(key)}"\s*:\s*\[', text or "")
     if not m:
         return None
     dec, pos, items = json.JSONDecoder(), m.end(), []
@@ -351,6 +352,7 @@ class Consigli:
         self.base_url = (base_url.strip() or DEFAULT_OPENAI_URL).rstrip("/")
         self.model = model.strip() or (DEFAULT_MODEL if self.provider == "anthropic" else "")
         self.running = False
+        self.stage: str | None = None
         self.data: dict = {"titoli": [], "generato": None, "gusti": None, "fonte": None, "errore": None}
         self._last_try = float("-inf")
         try:
@@ -616,6 +618,7 @@ class Consigli:
         if self.running:
             return
         self.running = True
+        self.stage = "Preparo i tuoi gusti…"
         self._last_try = time.monotonic()
         modified = gusti.modified
         try:
@@ -626,6 +629,7 @@ class Consigli:
                 prompt = build_prompt(gusti.items, visti, platforms, watchlist=watchlist, ignorati=ignorati,
                                       profilo=profilo.text if profilo else "",
                                       storico=profilo.history if profilo else [])
+                self.stage = f"{self.label} sta scegliendo i titoli…"
                 answer = await self.ask(prompt)
                 raw = answer if isinstance(answer, list) else answer.get("suggerimenti") or []
                 memory = "" if isinstance(answer, list) else str(answer.get("profilo") or "").strip()
@@ -637,8 +641,10 @@ class Consigli:
                     profilo.add_history(items)
                 source = "ai"
             else:
+                self.stage = "Cerco titoli simili su TMDB…"
                 items = await self._from_tmdb(catalog, gusti.items, exclude)
                 source = "tmdb"
+            self.stage = "Carico i voti IMDb e Rotten Tomatoes…"
             await catalog._add_ratings(items)
             self.data = {"titoli": items, "generato": _now(), "gusti": modified, "fonte": source, "errore": None,
                          "modello": self.label if source == "ai" else None,
@@ -649,6 +655,7 @@ class Consigli:
             self.data["errore"] = msg
             log.warning("%s", msg)
         finally:
+            self.stage = None
             self.running = False
             self._save()
 
@@ -657,19 +664,26 @@ class Consigli:
         entries = [s for s in raw if isinstance(s, dict)]
         if not entries:
             return []
+        total, done = len(entries), 0
+        self.stage = f"Cerco locandine e piattaforme su TMDB (0/{total})…"
         async with catalog._client() as client:
             async def one(s: dict) -> dict | None:
-                kind = "movie" if s.get("tipo") == "film" else "tv"
-                year = s.get("anno") if isinstance(s.get("anno"), int) else None
-                tmdb_id = None
-                for title in dict.fromkeys(t for t in (s.get("titolo_originale"), s.get("titolo")) if t):
-                    tmdb_id = await catalog.search(kind, title, year, client=client)
-                    if tmdb_id:
-                        break
-                if not tmdb_id or f"{kind}-{tmdb_id}" in exclude:
-                    return None
-                item = await catalog.item_for(kind, tmdb_id, client=client)
-                return item | {"motivo": s.get("motivo") or ""} if item else None
+                nonlocal done
+                try:
+                    kind = "movie" if s.get("tipo") == "film" else "tv"
+                    year = s.get("anno") if isinstance(s.get("anno"), int) else None
+                    tmdb_id = None
+                    for title in dict.fromkeys(t for t in (s.get("titolo_originale"), s.get("titolo")) if t):
+                        tmdb_id = await catalog.search(kind, title, year, client=client)
+                        if tmdb_id:
+                            break
+                    if not tmdb_id or f"{kind}-{tmdb_id}" in exclude:
+                        return None
+                    item = await catalog.item_for(kind, tmdb_id, client=client)
+                    return item | {"motivo": s.get("motivo") or ""} if item else None
+                finally:
+                    done += 1
+                    self.stage = f"Cerco locandine e piattaforme su TMDB ({done}/{total})…"
 
             found = await asyncio.gather(*(one(s) for s in entries), return_exceptions=True)
         items, seen, errors = [], set(), 0
@@ -708,6 +722,7 @@ class Consigli:
             ranked = [k for k, _ in votes.most_common() if f"{k[0]}-{k[1]}" not in exclude]
             best = ([k for k in ranked if k[0] == "movie"][:HOW_MANY_FILMS] +
                     [k for k in ranked if k[0] == "tv"][:HOW_MANY_SERIES])
+            self.stage = f"Carico le schede di {len(best)} titoli…"
             items = await asyncio.gather(*(catalog.item_for(k, i, client=client) for k, i in best),
                                          return_exceptions=True)
         return [it | {"motivo": f"Perché ti è piaciuto «{source[k]}»."}

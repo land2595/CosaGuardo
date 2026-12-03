@@ -4,8 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CosaGuardo · Ultime uscite in streaming in Italia</title>
-  <meta name="description" content="Film e serie TV appena usciti su Netflix, Prime Video, Disney+, Sky/NOW, Paramount+ e le altre piattaforme italiane.">
+  <meta name="description" content="Film e serie TV appena usciti su Netflix, Prime Video, Disney+, HBO Max, Sky/NOW, Paramount+ e le altre piattaforme italiane.">
   <meta name="theme-color" content="#07070a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="preload" href="/static/fonts/bebas-neue-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/fonts.css">
@@ -76,6 +79,16 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4a6 6 0 1 0 3.9 10.6l4.8 4.8 1.4-1.4-4.8-4.8A6 6 0 0 0 10 4zm0 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8z"/></svg>
       <input type="search" id="search" placeholder="Cerca film, serie, attori" aria-label="Cerca film, serie e attori">
     </label>
+    <div class="filter-tools">
+      <button type="button" class="filter-toggle" id="hide-seen" aria-pressed="false" hidden>Nascondi già visti</button>
+      <select class="filter-sort" id="sort" aria-label="Ordina per" hidden>
+        <option value="default">Ordine predefinito</option>
+        <option value="rating">Voto più alto</option>
+        <option value="date">Più recenti</option>
+        <option value="title">Titolo A–Z</option>
+      </select>
+      <button type="button" class="filter-random" id="random-btn" title="Scegli un titolo a caso tra quelli filtrati" hidden>🎲 A caso</button>
+    </div>
     <div class="periods" id="periods" aria-label="Periodo" hidden></div>
     <div class="genres" id="genres" aria-label="Categorie"></div>
     <div class="chips" id="platforms" aria-label="Piattaforme"></div>
@@ -104,6 +117,7 @@
         <div class="d-scores" id="d-scores" hidden></div>
         <div class="d-why" id="d-why" hidden></div>
         <p class="d-overview" id="d-overview"></p>
+        <div class="d-crew" id="d-crew" hidden></div>
         <section class="cast" id="d-cast" aria-label="Attori principali" hidden>
           <span class="ticket-label">Attori principali</span>
           <div class="cast-row" id="d-cast-row"></div>
@@ -216,6 +230,7 @@
       <section class="a-section" id="a-ai"></section>
       <section class="a-section" id="a-yamtrack"></section>
       <section class="a-section" id="a-visti"></section>
+      <section class="a-section" id="a-backup"></section>
       <details class="a-section a-pinchange" id="a-pinchange">
         <summary>Cambia il PIN</summary>
         <form id="a-pin-form">
@@ -235,6 +250,6 @@
     <p class="version" id="version"></p>
   </footer>
 
-  <script src="/static/app.js"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

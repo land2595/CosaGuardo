@@ -1,0 +1,7 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+# FastAPI usa Query(), Header() e Depends() come valori predefiniti dei parametri
+ignore = ["B008"]

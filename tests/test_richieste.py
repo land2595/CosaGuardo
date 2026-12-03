@@ -8,13 +8,13 @@ from app import main
 from app.admin import Admin
 from app.arr import ArrError, Radarr, Requests, Sonarr
 from app.catalog import Catalog
+from app.config import Settings
 from app.consigli import Consigli
 from app.gusti import Gusti
 from app.liste import Liste
+from app.plex import Plex
 from app.profilo import Profilo
 from app.yamtrack import Yamtrack
-from app.plex import Plex
-from app.config import Settings
 from tests import mock_arr, mock_tmdb
 
 
@@ -75,7 +75,7 @@ def test_trailer_italian_from_youtube(services):
 
 def test_youtube_pick_rules():
     from app.youtube import pick
-    v = lambda k, n, d=150: {"key": k, "name": n, "durata": d}  # noqa: E731
+    v = lambda k, n, d=150: {"key": k, "name": n, "durata": d}
     assert pick([v("a", "Dune: Parte Due | Trailer SUB ITA")], ["Dune - Parte due"])["sottotitoli"] is True
     assert pick([v("a", "Dune | Official Trailer")], ["Dune"]) is None
     assert pick([v("a", "Dunetto | Trailer italiano")], ["Dune"]) is None
@@ -323,10 +323,12 @@ def test_admin_lockout_after_wrong_pins(services):
 
 
 def test_admin_pin_from_env(tmp_path):
+    from app.admin import PinError
+
     a = Admin(str(tmp_path), env_pin="9876")
     assert a.pin_set and a.pin_from_env
     assert a.login("9876")
-    with pytest.raises(Exception):
+    with pytest.raises(PinError):
         a.create_pin("1234")
 
 
@@ -530,4 +532,97 @@ def test_youtube_extract_data_variants():
     assert _extract_data(html1) == {"a": 1}
     assert _extract_data(html2) == {"b": [1, 2]}
     assert _extract_data("<html>nessun dato</html>") is None
+
+
+def test_scheda_includes_regia_for_movies_and_tv(services):
+    movie = services.get("/api/scheda/movie/1001").json()
+    assert movie["regia"] and movie["regia"][0]["id"] == 503 and movie["regia"][0]["ruolo"] == "Regia"
+    tv = services.get("/api/scheda/tv/2001").json()
+    assert tv["regia"] and tv["regia"][0]["id"] == 503 and tv["regia"][0]["ruolo"] == "Creazione"
+
+
+def test_details_for_deduplicates_concurrent_requests(tmp_path):
+    calls = 0
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.02)
+        return httpx.Response(200, json={"id": 1001, "title": "Film", "overview": "Trama"})
+
+    s = Settings()
+    s.tmdb_api_key = "test"
+    s.data_dir = str(tmp_path)
+    cat = Catalog(s)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.tmdb.test") as c:
+            r1, r2, r3 = await asyncio.gather(
+                cat._details_for(c, "movie", 1001),
+                cat._details_for(c, "movie", 1001),
+                cat._details_for(c, "movie", 1001),
+            )
+            assert r1["id"] == r2["id"] == r3["id"] == 1001
+
+    asyncio.run(run())
+    assert calls == 1
+
+
+def test_watchlist_overlays_fresh_catalog_platforms(services):
+    # Salva in watchlist con piattaforme vecchie/vuote: GET /api/liste sovrappone quelle vive del catalogo
+    stale = {"title": "Film vecchio", "platforms": [], "categorie": []}
+    main.liste.add("watchlist", "movie-1001", stale)
+    wl = services.get("/api/liste").json()["watchlist"]
+    entry = next(x for x in wl if x["id"] == "movie-1001")
+    live = main.catalog.find_item("movie-1001")
+    assert entry["platforms"] == live["platforms"] and entry["platforms"]
+
+
+def test_admin_backup_export_and_restore(services):
+    # Richiede autenticazione admin
+    assert services.get("/api/admin/backup").status_code == 401
+    assert services.post("/api/admin/backup", json={"gusti": {}}).status_code == 401
+
+    h = _login(services, "2468")
+    services.put("/api/gusti/movie-1001", json={"mi_piace": True, "voto": 5, "note": "Ottimo"})
+    services.put("/api/liste/watchlist/movie-1002")
+    services.put("/api/profilo", json={"testo": "Ama: fantascienza"})
+    services.post("/api/richieste", json={"id": "movie-1001"})
+
+    exp = services.get("/api/admin/backup", headers=h)
+    assert exp.status_code == 200
+    payload = exp.json()
+    assert payload["versione"] == 1
+    assert "movie-1001" in payload["gusti"]["titoli"]
+    assert "movie-1002" in payload["liste"]["watchlist"]
+    assert payload["profilo"]["testo"] == "Ama: fantascienza"
+    assert any(r["id"] == "movie-1001" for r in payload["richieste"])
+    # Nessun segreto nel backup
+    raw_dump = str(payload)
+    assert "pin" not in raw_dump.lower() and "password" not in raw_dump.lower()
+
+    # Svuota e ripristina (con un URL pericoloso che deve essere sanitizzato)
+    services.put("/api/gusti/movie-1001", json={"mi_piace": False, "voto": None, "note": ""})
+    services.delete("/api/liste/watchlist/movie-1002")
+    services.put("/api/profilo", json={"testo": ""})
+    services.delete("/api/richieste/movie-1001")
+    payload["gusti"]["titoli"]["movie-1001"]["watch_link"] = "javascript:alert(1)"
+
+    res = services.post("/api/admin/backup", headers=h, json=payload)
+    assert res.status_code == 200
+    assert res.json()["ripristinati"]["gusti"] == 1
+    assert res.json()["ripristinati"]["liste"]["watchlist"] == 1
+    assert res.json()["ripristinati"]["richieste"] == 1
+    assert main.gusti.get("movie-1001")["watch_link"] is None
+    assert main.profilo.text == "Ama: fantascienza"
+
+
+def test_index_serves_manifest_and_es_module(services):
+    r = services.get("/")
+    assert r.status_code == 200
+    assert f'/static/manifest.webmanifest?v={main.ASSET_VERSION}"' in r.text
+    assert f'<script type="module" src="/static/app.js?v={main.ASSET_VERSION}"></script>' in r.text
+    m = services.get("/static/manifest.webmanifest")
+    assert m.status_code == 200 and m.json()["name"] == "CosaGuardo"
+
 

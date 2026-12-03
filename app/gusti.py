@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .util import atomic_write_json, sanitize_scheda
 
@@ -28,7 +28,7 @@ class GustiError(ValueError):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class Gusti:
@@ -87,9 +87,45 @@ class Gusti:
                 entry["aggiornato"] = _now()
                 self.data["titoli"][item_id] = entry
                 result = entry
-            self.data["modificato"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            self.data["modificato"] = datetime.now(UTC).isoformat(timespec="microseconds")
             self._save()
             return result
+
+    def export_data(self) -> dict:
+        with self._lock:
+            return {"titoli": {k: dict(v) for k, v in self.data["titoli"].items()},
+                    "modificato": self.data.get("modificato")}
+
+    def restore(self, data: dict) -> int:
+        if not isinstance(data, dict):
+            raise GustiError("Formato dei gusti non valido.")
+        raw = data.get("titoli") if isinstance(data.get("titoli"), dict) else data
+        if not isinstance(raw, dict):
+            raise GustiError("Formato dei gusti non valido.")
+        restored: dict[str, dict] = {}
+        for item_id, val in raw.items():
+            if not isinstance(item_id, str) or not ID_RE.match(item_id) or not isinstance(val, dict):
+                continue
+            entry = sanitize_scheda(val, SCHEDA)
+            kind, _, tmdb = item_id.partition("-")
+            entry |= {"id": item_id, "type": kind, "tmdb_id": int(tmdb)}
+            if not entry.get("title"):
+                continue
+            voto = val.get("voto")
+            if voto is not None and (not isinstance(voto, int) or isinstance(voto, bool) or not 0 <= voto <= 5):
+                voto = None
+            entry["mi_piace"] = bool(val.get("mi_piace"))
+            entry["voto"] = voto
+            entry["note"] = str(val.get("note") or "").strip()[:NOTE_MAX]
+            if not entry["mi_piace"] and entry["voto"] is None and not entry["note"]:
+                continue
+            entry["aggiornato"] = str(val.get("aggiornato") or _now())
+            restored[item_id] = entry
+        with self._lock:
+            self.data = {"titoli": restored,
+                         "modificato": datetime.now(UTC).isoformat(timespec="microseconds")}
+            self._save()
+            return len(restored)
 
     def _save(self) -> None:
         try:

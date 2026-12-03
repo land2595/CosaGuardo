@@ -13,8 +13,8 @@ from app.config import Settings
 from app.consigli import Consigli, build_prompt
 from app.gusti import Gusti
 from app.liste import Liste
-from app.profilo import Profilo
 from app.plex import Plex
+from app.profilo import Profilo
 from app.yamtrack import Yamtrack, YamtrackError, parse_export
 from tests import mock_arr, mock_tmdb, mock_yamtrack
 
@@ -656,4 +656,23 @@ def test_concurrent_gusti_writes(tmp_path):
     with ThreadPoolExecutor(max_workers=8) as ex:
         list(ex.map(worker, range(1, 33)))
     assert len(Gusti(str(tmp_path)).items) == 32
+
+
+def test_suggeriti_reports_stage_and_resets(app_client, monkeypatch):
+    seen_stages: list[str | None] = []
+
+    async def fake_ask(self, prompt):
+        seen_stages.append(self.stage)
+        return {"profilo": "Ama: drama", "suggerimenti": [
+            {"titolo": "Il mare d'inverno", "titolo_originale": "Il mare d'inverno", "anno": 1986,
+             "tipo": "film", "motivo": "Intenso."}]}
+
+    monkeypatch.setattr(Consigli, "ask", fake_ask)
+    main.consigli.api_key = "k"
+    app_client.put("/api/gusti/movie-1001", json={"mi_piace": True})
+    asyncio.run(main._generate())
+    assert seen_stages and seen_stages[0] and "scegliendo" in seen_stages[0]
+    sg = app_client.get("/api/suggeriti").json()
+    assert sg["fase"] is None and sg["in_corso"] is False
+
 

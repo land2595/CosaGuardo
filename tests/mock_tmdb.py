@@ -19,9 +19,9 @@ TODAY = date.today()
 
 PROVIDERS = [
     (8, "Netflix"), (1796, "Netflix Standard with Ads"), (119, "Amazon Prime Video"),
-    (337, "Disney Plus"), (531, "Paramount Plus"), (29, "Sky Go"), (39, "Now TV"),
+    (337, "Disney Plus"), (1899, "HBO Max"), (531, "Paramount Plus"), (29, "Sky Go"), (39, "Now TV"),
     (350, "Apple TV Plus"), (10, "Amazon Video"), (2, "Apple TV"), (109, "Timvision"),
-    (222, "Rai Play"), (359, "Mediaset Infinity"),
+    (222, "Rai Play"), (359, "Mediaset Infinity"), (524, "Discovery+"),
 ]
 
 GENRE_IDS = {"Dramma": 18, "Commedia": 35, "Thriller": 53, "Azione": 28, "Fantascienza": 878, "Crime": 80,
@@ -229,6 +229,14 @@ def trending(page: int = 1):
     return {"results": mix[:20] + [{"id": 1, "media_type": "person"}]}
 
 
+def _crew(kind: str, tid: int) -> list[dict]:
+    out = []
+    for pid, p in PEOPLE.items():
+        if kind == "movie" and tid in p.get("directs", []):
+            out.append({"id": pid, "name": p["name"], "profile_path": f"/a{pid}.svg", "job": "Director"})
+    return out
+
+
 @app.get("/movie/{mid}")
 def movie(mid: int, language: str = "it-IT"):
     if mid not in MOVIES and mid not in OLD_MOVIES:
@@ -254,7 +262,7 @@ def movie(mid: int, language: str = "it-IT"):
             {"iso_3166_1": "US", "release_dates": [
                 {"type": 3, "release_date": m["date"] + "T00:00:00.000Z", "certification": KIDS_MOVIES.get(mid, "R")}]}]},
         "production_companies": [{"name": c} for c in m.get("companies", [])],
-        "credits": {"cast": _cast("movie", mid)},
+        "credits": {"cast": _cast("movie", mid), "crew": _crew("movie", mid)},
         "videos": videos("movie", mid),
     }
 
@@ -272,6 +280,7 @@ def tv(sid: int):
         "next_episode_to_air": s.get("next"),
         "status": s.get("status") or ("Ended" if sid in (2003, 2008) else "Returning Series"),
         "networks": [{"id": n} for n in s.get("networks", [])],
+        "created_by": [{"id": 503, "name": PEOPLE[503]["name"], "profile_path": "/a503.svg"}] if sid == 2001 else [],
         "seasons": [{"season_number": 0, "name": "Speciali", "episode_count": 2}] + [
             {"season_number": n, "name": f"Stagione {n}", "episode_count": 8,
              "air_date": s["first"] if n == 1 else s.get("season_start") or (TODAY - timedelta(days=r.choice([5, 60]))).isoformat()}

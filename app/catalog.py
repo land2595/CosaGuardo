@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote
 
 import httpx
@@ -24,10 +24,12 @@ from .youtube import YouTube
 log = logging.getLogger("catalog")
 
 # Reti TMDB delle produzioni originali delle piattaforme (per le serie in arrivo)
-NETWORKS = {213: "netflix", 1024: "prime", 2739: "disney", 453: "disney", 2552: "apple", 4330: "paramount"}
+NETWORKS = {213: "netflix", 1024: "prime", 2739: "disney", 453: "disney", 49: "hbomax", 3186: "hbomax",
+            2552: "apple", 4330: "paramount", 4353: "discovery"}
 # Case di produzione che indicano la piattaforma di un film in arrivo
 COMPANY_HINTS = {"netflix": "netflix", "amazon": "prime", "apple original": "apple", "apple studios": "apple",
-                 "disney+": "disney", "paramount+": "paramount", "sky original": "sky", "sky studios": "sky"}
+                 "disney+": "disney", "hbo": "hbomax", "max original": "hbomax", "paramount+": "paramount",
+                 "sky original": "sky", "sky studios": "sky", "discovery+": "discovery"}
 IMG = os.getenv("TMDB_IMAGE_URL", "https://image.tmdb.org/t/p")
 MONETIZATION = "flatrate|free|ads"
 
@@ -96,6 +98,7 @@ class Catalog:
         self.refreshing = False
         self._provider_map: dict[int, str] = {}
         self._details: dict[str, dict] = {}
+        self._inflight: dict[str, asyncio.Task] = {}
         self._trailers: dict[str, tuple[float, dict | None]] = {}
         self.youtube = YouTube()
         self._tv_info: dict[int, tuple[float, dict]] = {}
@@ -137,16 +140,19 @@ class Catalog:
         except TMDBError:
             self.s.tmdb_api_key = old
             raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             self.s.tmdb_api_key = old
             raise TMDBError(f"Verifica della chiave non riuscita: {e}") from e
+        await asyncio.to_thread(self._save_key)
+        self.error = None
+
+    def _save_key(self) -> None:
         os.makedirs(self.s.data_dir, exist_ok=True)
         tmp = self._key_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(self.s.tmdb_api_key)
         os.chmod(tmp, 0o600)
         os.replace(tmp, self._key_file)
-        self.error = None
 
     # ------------------------------------------------------------------ HTTP
 
@@ -201,15 +207,17 @@ class Catalog:
     async def _load_providers(self, client) -> dict:
         """Associa gli id dei provider TMDB italiani alle piattaforme configurate."""
         pmap: dict[int, str] = {}
-        logos: dict[str, tuple[int, str]] = {}
+        logos: dict[str, tuple[tuple[bool, int], str]] = {}
         for kind in ("movie", "tv"):
             res = await self._get(client, f"/watch/providers/{kind}", watch_region=self.s.region)
             for p in res.get("results", []):
-                key = match_platform(p.get("provider_name", ""), self.s.enabled_platforms)
+                pname = p.get("provider_name", "")
+                key = match_platform(pname, self.s.enabled_platforms)
                 if not key:
                     continue
                 pmap[p["provider_id"]] = key
-                prio = p.get("display_priorities", {}).get(self.s.region, p.get("display_priority", 999))
+                is_channel = "channel" in pname.lower()
+                prio = (is_channel, p.get("display_priorities", {}).get(self.s.region, p.get("display_priority", 999)))
                 if p.get("logo_path") and (key not in logos or prio < logos[key][0]):
                     logos[key] = (prio, p["logo_path"])
         self._provider_map = pmap
@@ -257,17 +265,26 @@ class Catalog:
 
     async def _details_for(self, client, kind: str, tmdb_id: int) -> dict:
         key = f"{kind}-{tmdb_id}"
-        if key not in self._details:
-            extra = "watch/providers,release_dates" if kind == "movie" else "watch/providers,external_ids,content_ratings"
-            d = await self._get(client, f"/{kind}/{tmdb_id}", append_to_response=extra)
-            if d:
-                d["_tradotto"] = bool(d.get("overview"))
-            if d and not d.get("overview"):
-                # Trama non tradotta: ripiego sull'inglese
-                en = await self._get(client, f"/{kind}/{tmdb_id}", language="en-US")
-                d["overview"] = en.get("overview", "")
-            cache_put(self._details, key, d, limit=2000)
-        return self._details[key]
+        if key in self._details:
+            return self._details[key]
+        task = self._inflight.get(key)
+        if task is None:
+            async def _fetch() -> dict:
+                extra = "watch/providers,release_dates" if kind == "movie" else "watch/providers,external_ids,content_ratings"
+                d = await self._get(client, f"/{kind}/{tmdb_id}", append_to_response=extra)
+                if d:
+                    d["_tradotto"] = bool(d.get("overview"))
+                if d and not d.get("overview"):
+                    # Trama non tradotta: ripiego sull'inglese
+                    en = await self._get(client, f"/{kind}/{tmdb_id}", language="en-US")
+                    d["overview"] = en.get("overview", "")
+                cache_put(self._details, key, d, limit=2000)
+                return d
+
+            task = asyncio.create_task(_fetch())
+            self._inflight[key] = task
+            task.add_done_callback(lambda t, k=key: self._inflight.pop(k, None) if self._inflight.get(k) is t else None)
+        return await task
 
     # ------------------------------------------------------------------ items
 
@@ -356,6 +373,7 @@ class Catalog:
             return
         self.refreshing = True
         self._details = {}
+        self._inflight = {}
         try:
             async with self._client() as client:
                 data = await self._collect(client)
@@ -363,15 +381,16 @@ class Catalog:
             self.error = None
             self._save()
             log.info("Catalogo aggiornato: %d novita', %d tendenze", len(data["novita"]), len(data["tendenze"]))
-        except Exception as e:  # noqa: BLE001 - l'errore viene mostrato nella UI
+        except Exception as e:
             self.error = str(e) if isinstance(e, TMDBError) else f"Aggiornamento non riuscito: {e}"
             log.exception("Aggiornamento non riuscito")
         finally:
             self._details = {}
+            self._inflight = {}
             self.refreshing = False
 
     async def _collect(self, client) -> dict:
-        today = datetime.now(timezone.utc).date()
+        today = datetime.now(UTC).date()
         piattaforme = await self._load_providers(client)
         if not self._provider_map:
             raise TMDBError("Nessuna piattaforma trovata per la regione configurata.")
@@ -400,8 +419,8 @@ class Catalog:
                                **{"air_date.gte": tv_since, "air_date.lte": t}),
             ),
         )
-        movie_ids = dedupe(sum(movie_lists, []))
-        tv_ids = dedupe(sum(tv_lists, []))
+        movie_ids = dedupe([i for lst in movie_lists for i in lst])
+        tv_ids = dedupe([i for lst in tv_lists for i in lst])
 
         movies, shows = await asyncio.gather(
             self._build(client, "movie", movie_ids, today),
@@ -418,7 +437,7 @@ class Catalog:
         migliori, migliori_ts = self.data.get("migliori"), self.data.get("migliori_aggiornato")
         if self._best_due():
             migliori = await self._best(client, today)
-            migliori_ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            migliori_ts = datetime.now(UTC).isoformat(timespec="seconds")
             self._best_force = False
 
         novita = unique_items(novita)
@@ -433,7 +452,7 @@ class Catalog:
             "migliori_aggiornato": migliori_ts,
             "bambini": bambini,
             "piattaforme": piattaforme,
-            "aggiornato": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "aggiornato": datetime.now(UTC).isoformat(timespec="seconds"),
         }
 
     async def _add_ratings(self, *groups: list[dict]) -> None:
@@ -470,7 +489,7 @@ class Catalog:
         ts = self.data.get("migliori_aggiornato")
         if self._best_force or not ts or self.data.get("schema") != SCHEMA or not self.data.get("migliori"):
             return True
-        return datetime.now(timezone.utc) - datetime.fromisoformat(ts) > timedelta(hours=max(self.s.best_hours, 1))
+        return datetime.now(UTC) - datetime.fromisoformat(ts) > timedelta(hours=max(self.s.best_hours, 1))
 
     def force_best(self) -> None:
         """Al prossimo aggiornamento ricalcola "I migliori" (es. dopo aver inserito la chiave OMDb)."""
@@ -629,8 +648,8 @@ class Catalog:
                                without_genres=tv_without),
             ]
         found = await asyncio.gather(*jobs)
-        movie_ids = dedupe(sum(found[0::4], []) + sum(found[1::4], []))
-        tv_ids = dedupe(sum(found[2::4], []) + sum(found[3::4], []))
+        movie_ids = dedupe([i for lst in (*found[0::4], *found[1::4]) for i in lst])
+        tv_ids = dedupe([i for lst in (*found[2::4], *found[3::4]) for i in lst])
         movies, shows = await asyncio.gather(
             self._build(client, "movie", movie_ids, today), self._build(client, "tv", tv_ids, today),
         )
@@ -735,7 +754,7 @@ class Catalog:
             return cached[1]
         async with self._client() as client:
             d = await self._get(client, f"/tv/{tmdb_id}")
-        today = datetime.now(timezone.utc).date().isoformat()
+        today = datetime.now(UTC).date().isoformat()
         seasons = [
             {"numero": s["season_number"], "nome": s.get("name"), "episodi": s.get("episode_count") or 0,
              "data": s.get("air_date")}
@@ -842,7 +861,25 @@ class Catalog:
         cast.sort(key=lambda c: c["ordine"])
         for c in cast:
             c.pop("ordine")
-        out = {"generi": [g["name"] for g in d.get("genres", []) if g.get("name")], "cast": cast[:CAST_SIZE]}
+        regia = []
+        seen_regia: set[int] = set()
+        if kind == "movie":
+            for c in (d.get("credits") or {}).get("crew", []):
+                if c.get("job") == "Director" and c.get("id") and c["id"] not in seen_regia:
+                    seen_regia.add(c["id"])
+                    regia.append({"id": c["id"], "nome": c.get("name") or "", "ruolo": "Regia",
+                                  "foto": _photo(c.get("profile_path"))})
+        else:
+            for c in d.get("created_by") or []:
+                if c.get("id") and c["id"] not in seen_regia:
+                    seen_regia.add(c["id"])
+                    regia.append({"id": c["id"], "nome": c.get("name") or "", "ruolo": "Creazione",
+                                  "foto": _photo(c.get("profile_path"))})
+        out = {
+            "generi": [g["name"] for g in d.get("genres", []) if g.get("name")],
+            "cast": cast[:CAST_SIZE],
+            "regia": regia[:4],
+        }
         if d:
             cache_put(self._schede, key, (time.monotonic(), out), limit=500)
         return out
@@ -1025,7 +1062,7 @@ class Catalog:
         ts = self.data.get("aggiornato")
         if not ts or self.data.get("schema") != SCHEMA:
             return True
-        age = datetime.now(timezone.utc) - datetime.fromisoformat(ts)
+        age = datetime.now(UTC) - datetime.fromisoformat(ts)
         return age > timedelta(minutes=self.s.refresh_minutes)
 
 
@@ -1054,10 +1091,15 @@ def combined_ratings(it: dict, imdb: tuple[float, int] | None, rt: int | None) -
 
 
 def match_platform(provider_name: str, enabled: list[str]) -> str | None:
-    name = provider_name.lower() + " "
+    raw = provider_name.strip().lower()
+    name = raw + " "
     for key in enabled:
-        if any(m in name for m in PLATFORMS[key]["match"]):
-            return key
+        for m in PLATFORMS[key]["match"]:
+            if m.startswith("="):
+                if raw == m[1:]:
+                    return key
+            elif m in name:
+                return key
     return None
 
 
