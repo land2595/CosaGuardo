@@ -577,3 +577,83 @@ def test_old_ai_profile_is_reset_and_planning_is_not_seen(tmp_path):
     assert "Dexter: 9/10" in prompt and "Barry: 4/10" not in prompt
     assert "NON ho visto (non suggerirli): Fargo" in prompt and "abbandonato (non suggerirli): Barry" in prompt
     assert "SOLO sui miei giudizi" in prompt and "mai altri titoli" in prompt
+
+
+def test_claude_model_switch_marks_suggestions_stale(app_client, monkeypatch):
+    async def fake_ask(self, prompt):
+        return {"profilo": "", "suggerimenti": [
+            {"titolo": "Il mare d'inverno", "titolo_originale": "Il mare d'inverno", "anno": 1986, "tipo": "film", "motivo": "Ok"}]}
+
+    monkeypatch.setattr(Consigli, "ask", fake_ask)
+    monkeypatch.setattr(Consigli, "verify", lambda self, *a, **kw: asyncio.sleep(0))
+    h = _login(app_client)
+    app_client.put("/api/admin/ai", headers=h, json={"chiave": "sk-ant-buona-0123456789", "modello": "claude-haiku-5-5"})
+    app_client.put("/api/gusti/movie-1001", json={"mi_piace": True})
+    asyncio.run(main._generate())
+    assert app_client.get("/api/suggeriti").json()["da_aggiornare"] is False
+    # Cambio modello Claude (stesso provider/label "Claude"): deve risultare da aggiornare
+    app_client.put("/api/admin/ai", headers=h, json={"modello": "claude-opus-5-5"})
+    assert app_client.get("/api/suggeriti").json()["da_aggiornare"] is True
+
+
+def test_clean_profile_preserves_authors_continuation_lines():
+    from app.consigli import clean_profile
+
+    raw = "Autori e interpreti: Denis Villeneuve (regia)\nRoger Deakins (fotografia)\nAma: thriller (NonGiudicato)"
+    out = clean_profile(raw, [{"title": "Sicario", "original_title": "Sicario"}])
+    assert "Roger Deakins (fotografia)" in out
+    assert "NonGiudicato" not in out
+
+
+def test_admin_yamtrack_count_and_openai_url_reset(app_client, monkeypatch):
+    h = _login(app_client)
+    # Yamtrack configurato + disattivato dalle fonti visti: GET /api/admin/yamtrack mostra comunque i 4 titoli di Yamtrack
+    assert app_client.put("/api/admin/yamtrack", headers=h, json={
+        "url": "http://yamtrack:8000", "utente": "federico", "password": "segreta"}).status_code == 200
+    assert app_client.put("/api/admin/visti", headers=h, json={"fonti": ["plex"]}).status_code == 200
+    assert app_client.get("/api/admin/yamtrack", headers=h).json()["titoli"] == 4
+
+    # Reset URL OpenAI al valore predefinito + validazione URL su /api/admin/ai/modelli
+    seen: dict = {}
+    api = _openai_mock(seen)
+    monkeypatch.setattr(Consigli, "_http", lambda self, key, base_url: httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api), base_url=base_url, headers={"Authorization": f"Bearer {key}"}))
+    assert app_client.post("/api/admin/ai/modelli", headers=h, json={"url": "openrouter.ai/api/v1"}).status_code == 400
+    r = app_client.put("/api/admin/ai", headers=h, json={
+        "servizio": "openai", "chiave": "sk-or-buona", "modello": "openai/gpt-test", "url": "http://custom/api/v1"})
+    assert r.status_code == 200 and r.json()["openai"]["url"] == "http://custom/api/v1"
+    r2 = app_client.put("/api/admin/ai", headers=h, json={
+        "servizio": "openai", "modello": "openai/gpt-test", "url": ""})
+    assert r2.status_code == 200 and r2.json()["openai"]["url"] == "https://openrouter.ai/api/v1"
+
+
+def test_openai_sse_streaming(tmp_path, monkeypatch):
+    import json
+
+    text = json.dumps({"profilo": "Ama: sci-fi", "suggerimenti": [
+        {"titolo": "Arrival", "titolo_originale": "Arrival", "anno": 2016, "tipo": "film", "motivo": "Linguaggio."}]})
+    sse = (
+        f'data: {json.dumps({"choices": [{"delta": {"content": text[:25]}}]})}\n\n'
+        f'data: {json.dumps({"choices": [{"delta": {"content": text[25:]}, "finish_reason": "stop"}]})}\n\n'
+        "data: [DONE]\n\n"
+    )
+    c = Consigli(str(tmp_path), api_key="k", model="m", provider="openai", base_url="http://local/v1")
+    monkeypatch.setattr(c, "_http", lambda key, base_url: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=sse.encode())), base_url=base_url))
+    out = asyncio.run(c.ask("gusti"))
+    assert out["profilo"] == "Ama: sci-fi" and out["suggerimenti"][0]["titolo"] == "Arrival"
+
+
+def test_concurrent_gusti_writes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    g = Gusti(str(tmp_path))
+
+    def worker(n: int):
+        g.update(f"movie-{n}", {"title": f"Film {n}"}, {"mi_piace": True, "voto": n % 6})
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(worker, range(1, 33)))
+    assert len(Gusti(str(tmp_path)).items) == 32
+

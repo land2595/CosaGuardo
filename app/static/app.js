@@ -7,9 +7,9 @@ const state = {
   periodo: localGet("periodo") || "n5",
   bestKids: localGet("bestKids") === "1",
   q: "",
-  platforms: new Set(JSON.parse(localGet("platforms") || "[]")),
+  platforms: new Set(localJson("platforms", [])),
   data: null,
-  hero: { items: [], index: 0, timer: null },
+  hero: { items: [], index: 0, timer: null, fadeTimer: null },
   servizi: { radarr: false, sonarr: false, plex: false },
   plex: { movie: new Set(), tv: new Set() },
   seasons: null,
@@ -34,9 +34,23 @@ const HERO_MS = 8000;
 
 function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function localSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignora */ } }
+function localJson(k, fallback) {
+  try {
+    const v = JSON.parse(localGet(k) || "");
+    return Array.isArray(fallback) ? (Array.isArray(v) ? v : fallback) : (v ?? fallback);
+  } catch {
+    return fallback;
+  }
+}
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function safeUrl(u) {
+  if (typeof u !== "string") return "";
+  const s = u.trim();
+  return /^(https?:\/\/|\/)/.test(s) && !/["'\\\n\r]/.test(s) ? s : "";
 }
 
 const fmtShort = new Intl.DateTimeFormat("it-IT", { day: "numeric", month: "short" });
@@ -281,7 +295,7 @@ function renderView() {
     return;
   }
   const groups = BUCKETS.map((b) => ({ ...b, items: [] }));
-  for (const i of items) groups.find((g) => daysAgo(i.date) <= g.max).items.push(i);
+  for (const i of items) (groups.find((g) => daysAgo(i.date) <= g.max) || groups[groups.length - 1]).items.push(i);
   content.innerHTML = groups.filter((g) => g.items.length).map((g) => blockHtml(g.label, g.items)).join("");
 }
 
@@ -381,7 +395,11 @@ function renderHero() {
   const same = items.map((i) => i.id).join() === h.items.map((i) => i.id).join();
   h.items = items;
   $("#hero").hidden = !items.length;
-  if (!items.length) return;
+  if (!items.length) {
+    clearInterval(h.timer);
+    clearTimeout(h.fadeTimer);
+    return;
+  }
   if (!same) h.index = 0;
   $("#hero-dots").innerHTML = items.map((_, n) => `<button data-n="${n}" aria-label="Titolo ${n + 1}"></button>`).join("");
   showHero(h.index, !same);
@@ -399,9 +417,11 @@ function showHero(n, instant = false) {
   const i = h.items[n];
   if (!i) return;
   h.index = n;
+  clearTimeout(h.fadeTimer);
   const bg = $("#hero-bg");
   const apply = () => {
-    bg.style.backgroundImage = `url("${i.backdrop.replace("/w780/", "/w1280/")}")`;
+    const bd = safeUrl(i.backdrop.replace("/w780/", "/w1280/"));
+    bg.style.backgroundImage = bd ? `url("${bd}")` : "";
     const where = (i.platforms || []).map((p) => platform(p)?.name).filter(Boolean).join(", ");
     $("#hero-eyebrow").textContent = {
       tendenze: `N° ${i.rank} di tendenza in Italia`,
@@ -421,13 +441,27 @@ function showHero(n, instant = false) {
   };
   if (instant) return apply();
   bg.classList.add("fade");
-  setTimeout(apply, 450);
+  h.fadeTimer = setTimeout(apply, 450);
 }
 
 // -------------------------------------------------------------- dati
 
+let loadTimer = null;
+
+function scheduleLoad(ms) {
+  clearTimeout(loadTimer);
+  loadTimer = setTimeout(() => {
+    load().catch(() => {
+      $("#error").hidden = false;
+      $("#error").textContent = "Impossibile contattare il server.";
+    });
+  }, ms);
+}
+
 async function load() {
+  clearTimeout(loadTimer);
   const r = await fetch("/api/catalogo");
+  if (!r.ok) throw new Error();
   state.data = await r.json();
   attachPersonal();
   document.body.classList.toggle("needs-key", !!state.data.serve_chiave);
@@ -443,7 +477,7 @@ async function load() {
   render();
   if (state.data.aggiornamento_in_corso || (!state.data.aggiornato && !state.data.errore)) {
     if (!state.data.novita.length) skeleton();
-    setTimeout(load, 4000);
+    scheduleLoad(4000);
   }
 }
 
@@ -475,9 +509,13 @@ const trailerCache = new Map();
 async function loadTrailer(i) {
   const key = `${i.type}/${i.tmdb_id}`;
   if (!trailerCache.has(key)) {
-    trailerCache.set(key, fetch(`/api/trailer/${key}`).then((r) => r.ok ? r.json() : {}).then((d) => d.trailer || null).catch(() => null));
+    trailerCache.set(key, fetch(`/api/trailer/${key}`)
+      .then((r) => r.ok ? r.json().then((d) => ({ ok: true, trailer: d.trailer || null })) : { ok: false, trailer: null })
+      .catch(() => ({ ok: false, trailer: null })));
   }
-  return trailerCache.get(key);
+  const res = await trailerCache.get(key);
+  if (!res.ok) trailerCache.delete(key);
+  return res.trailer;
 }
 
 function playTrailer(t) {
@@ -591,8 +629,9 @@ function statusPanelHtml(i, r) {
     const what = i.type === "tv"
       ? `${plural(r.plex.stagioni, "stagione", "stagioni")} · ${r.plex.episodi} episodi`
       : "Pronto da guardare";
+    const plexUrl = safeUrl(r.plex.url);
     rows.push(`<div class="st-row plex"><span class="st-icon">▶</span><div><b>Già su Plex</b><span>${esc(what)}</span></div>
-      ${r.plex.url ? `<a class="st-link" href="${esc(r.plex.url)}" target="_blank" rel="noopener">Apri in Plex</a>` : ""}</div>`);
+      ${plexUrl ? `<a class="st-link" href="${esc(plexUrl)}" target="_blank" rel="noopener">Apri in Plex</a>` : ""}</div>`);
     if (r.plex.per_stagione?.length) {
       rows.push(seasonBarsHtml(r.plex.per_stagione.map((s) => ({ n: s.numero, have: s.episodi, tot: s.totali, off: !s.episodi })), "plex"));
     }
@@ -631,7 +670,10 @@ function requestMsg(text, isError) {
   m.className = `d-request-msg ${isError ? "err" : "ok"}`;
 }
 
+let reqStateSeq = 0;
+
 async function loadRequestState(i) {
+  const seq = ++reqStateSeq;
   const svc = i.type === "movie" ? state.servizi.radarr : state.servizi.sonarr;
   const b = $("#d-request");
   const panel = $("#d-status");
@@ -645,13 +687,16 @@ async function loadRequestState(i) {
     b.textContent = "Controllo…";
   }
   try {
-    const r = await (await fetch(`/api/richieste/${encodeURIComponent(i.id)}`)).json();
-    if ($("#detail").dataset.id !== i.id) return;
+    const resp = await fetch(`/api/richieste/${encodeURIComponent(i.id)}`);
+    if (!resp.ok) throw new Error();
+    const r = await resp.json();
+    if ($("#detail").dataset.id !== i.id || seq !== reqStateSeq) return;
     if (svc) setRequestButton(r.stato, r.servizio, r.dettagli);
     if (r.errore) requestMsg(r.errore, true);
     panel.innerHTML = statusPanelHtml(i, r);
     panel.hidden = !panel.innerHTML.trim();
   } catch {
+    if ($("#detail").dataset.id !== i.id || seq !== reqStateSeq) return;
     if (svc) setRequestButton("sconosciuto");
   }
 }
@@ -725,9 +770,11 @@ $("#d-seasons-ok").addEventListener("click", () => {
 });
 
 async function sendRequest(stagioni) {
+  reqStateSeq++;
   const id = $("#detail").dataset.id;
   const item = findItem(id);
   const b = $("#d-request");
+  b.hidden = false;
   b.className = "btn-request loading";
   b.disabled = true;
   b.textContent = "Invio richiesta…";
@@ -746,8 +793,9 @@ async function sendRequest(stagioni) {
     if (state.liste.watchlist.delete(id)) renderListButtons(item);
     loadRequestState(item);
   } catch (err) {
-    setRequestButton("assente", item?.type === "movie" ? "Radarr" : "Sonarr");
     requestMsg(err.message, true);
+    if (item) loadRequestState(item);
+    else setRequestButton("assente", "Radarr");
   }
 }
 
@@ -985,10 +1033,14 @@ content.addEventListener("click", async (e) => {
       b.disabled = true;
       await setLista(act === "togli" ? "watchlist" : "ignorati", findItem(id), false);
     } else if (act === "richiedi") {
-      openDetail(id);
       const i = findItem(id);
-      if (i?.type === "tv") openSeasons();
-      else sendRequest();
+      if (i?.type === "tv") {
+        openDetail(id);
+        openSeasons();
+      } else {
+        openDetail(id, { skipRequestState: true });
+        sendRequest();
+      }
     }
   } catch (err) {
     b.disabled = false;
@@ -996,7 +1048,7 @@ content.addEventListener("click", async (e) => {
   }
 });
 
-function openDetail(id) {
+function openDetail(id, { skipRequestState = false } = {}) {
   const i = findItem(id);
   if (!i) return;
   const dlg = $("#detail");
@@ -1013,17 +1065,19 @@ function openDetail(id) {
     $("#d-trailer").hidden = false;
     $("#d-play").onclick = $("#d-trailer").onclick = () => playTrailer(t);
   });
-  loadRequestState(i);
+  if (!skipRequestState) loadRequestState(i);
   renderListButtons(i);
   $("#d-note-ai").hidden = !state.servizi.ai;
   $("#d-note-ai").disabled = false;
   $("#d-note-ai").textContent = "✦ Suggerisci con l'AI";
   $("#d-note-sugg").hidden = true;
   $("#d-note-sugg").innerHTML = "";
-  $("#d-hero").style.backgroundImage = i.backdrop ? `url("${i.backdrop.replace("/w780/", "/w1280/")}")` : "";
+  const backdrop = i.backdrop ? safeUrl(i.backdrop.replace("/w780/", "/w1280/")) : "";
+  $("#d-hero").style.backgroundImage = backdrop ? `url("${backdrop}")` : "";
   const poster = $("#d-poster");
-  poster.hidden = !i.poster;
-  if (i.poster) poster.src = i.poster;
+  const posterUrl = safeUrl(i.poster);
+  poster.hidden = !posterUrl;
+  if (posterUrl) poster.src = posterUrl;
   $("#d-badge").textContent = i.type === "movie" ? "Film" : i.badge || "Serie TV";
   $("#d-title").textContent = i.title;
   renderGenresDetail(i.genres);
@@ -1047,10 +1101,12 @@ function openDetail(id) {
   loadScores(i);
   renderTaste(i);
   $("#d-platforms").innerHTML = (i.platforms || []).map(badgeHtml).join("");
+  const watchLink = safeUrl(i.watch_link);
+  const tmdbLink = safeUrl(i.tmdb_url) || `https://www.themoviedb.org/${encodeURIComponent(i.type)}/${encodeURIComponent(i.tmdb_id)}`;
   $("#d-links").innerHTML =
-    (i.watch_link ? `<a href="${esc(i.watch_link)}" target="_blank" rel="noopener">▶ Dove guardarlo</a>` : "") +
+    (watchLink ? `<a href="${esc(watchLink)}" target="_blank" rel="noopener">▶ Dove guardarlo</a>` : "") +
     (i.imdb_id ? `<a href="https://www.imdb.com/title/${esc(i.imdb_id)}/" target="_blank" rel="noopener">Scheda su IMDb</a>` : "") +
-    `<a href="${esc(i.tmdb_url || `https://www.themoviedb.org/${i.type}/${i.tmdb_id}`)}" target="_blank" rel="noopener">Scheda completa su TMDB</a>`;
+    `<a href="${esc(tmdbLink)}" target="_blank" rel="noopener">Scheda completa su TMDB</a>`;
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
 }
@@ -1159,17 +1215,19 @@ async function openPerson(id) {
   $("#p-meta").textContent = [
     p.nascita ? `Nascita: ${fmtLong.format(toDate(p.nascita))}${p.morte ? "" : ` (${age(p.nascita)} anni)`}` : null,
     p.luogo || null,
-    p.morte ? `Morte: ${fmtLong.format(toDate(p.morte))} (${age(p.nascita || p.morte, p.morte)} anni)` : null,
+    p.morte ? `Morte: ${fmtLong.format(toDate(p.morte))}${p.nascita ? ` (${age(p.nascita, p.morte)} anni)` : ""}` : null,
   ].filter(Boolean).join("  ·  ");
   const bio = $("#p-bio");
   bio.textContent = p.biografia || "";
   bio.classList.add("short");
   $("#p-bio-more").hidden = (p.biografia || "").length < 320;
-  $("#p-photo").hidden = !p.foto;
-  if (p.foto) $("#p-photo").src = p.foto;
+  const photoUrl = safeUrl(p.foto);
+  $("#p-photo").hidden = !photoUrl;
+  if (photoUrl) $("#p-photo").src = photoUrl;
+  const pTmdb = safeUrl(p.tmdb_url);
   $("#p-links").innerHTML =
     (p.imdb_id ? `<a href="https://www.imdb.com/name/${esc(p.imdb_id)}/" target="_blank" rel="noopener">Scheda su IMDb</a>` : "") +
-    `<a href="${esc(p.tmdb_url)}" target="_blank" rel="noopener">Scheda su TMDB</a>`;
+    (pTmdb ? `<a href="${esc(pTmdb)}" target="_blank" rel="noopener">Scheda su TMDB</a>` : "");
   renderPersonGrid();
 }
 
@@ -1194,13 +1252,19 @@ function renderScores(v) {
   if (!v) { el.innerHTML = ""; return; }
   const chips = [];
   if (v.imdb) {
-    chips.push(`<a class="score imdb" href="${esc(v.imdb.url)}" target="_blank" rel="noopener" title="${v.imdb.voti.toLocaleString("it-IT")} voti su IMDb">
-      <i>IMDb</i><b>${fmtVote(v.imdb.voto)}</b><small>/10</small></a>`);
+    const imdbUrl = safeUrl(v.imdb.url);
+    const tag = imdbUrl ? `a class="score imdb" href="${esc(imdbUrl)}" target="_blank" rel="noopener"` : `span class="score imdb"`;
+    const close = imdbUrl ? "a" : "span";
+    chips.push(`<${tag} title="${v.imdb.voti.toLocaleString("it-IT")} voti su IMDb">
+      <i>IMDb</i><b>${fmtVote(v.imdb.voto)}</b><small>/10</small></${close}>`);
   }
   if (v.rt) {
     const fresh = v.rt.voto >= 60;
-    chips.push(`<a class="score rt ${fresh ? "" : "rotten"}" href="${esc(v.rt.url)}" target="_blank" rel="noopener" title="Tomatometer: recensioni positive della critica">
-      <i>${fresh ? "🍅" : "🤢"} Rotten Tomatoes</i><b>${v.rt.voto}%</b></a>`);
+    const rtUrl = safeUrl(v.rt.url);
+    const tag = rtUrl ? `a class="score rt ${fresh ? "" : "rotten"}" href="${esc(rtUrl)}" target="_blank" rel="noopener"` : `span class="score rt ${fresh ? "" : "rotten"}"`;
+    const close = rtUrl ? "a" : "span";
+    chips.push(`<${tag} title="Tomatometer: recensioni positive della critica">
+      <i>${fresh ? "🍅" : "🤢"} Rotten Tomatoes</i><b>${v.rt.voto}%</b></${close}>`);
   }
   if (v.imdb && v.rt) {
     chips.push(`<span class="score avg" title="Media tra IMDb e Rotten Tomatoes (in decimi)"><i>Media</i><b>${fmtVote(v.media)}</b><small>/10</small></span>`);
@@ -1214,10 +1278,13 @@ async function loadScores(i) {
   if (i.date && i.date > new Date().toISOString().slice(0, 10)) return;  // non ancora uscito
   const key = `${i.type}/${i.tmdb_id}`;
   if (!scoresCache.has(key)) {
-    scoresCache.set(key, fetch(`/api/voti/${key}`).then((r) => r.ok ? r.json() : {}).then((d) => d.voti || null).catch(() => null));
+    scoresCache.set(key, fetch(`/api/voti/${key}`)
+      .then((r) => r.ok ? r.json().then((d) => ({ ok: true, voti: d.voti || null })) : { ok: false, voti: null })
+      .catch(() => ({ ok: false, voti: null })));
   }
-  const v = await scoresCache.get(key);
-  if ($("#detail").dataset.id === i.id && v) renderScores(v);
+  const res = await scoresCache.get(key);
+  if (!res.ok) scoresCache.delete(key);
+  if ($("#detail").dataset.id === i.id && res.voti) renderScores(res.voti);
 }
 
 // ------------------------------------------- mi piace, stelle e note
@@ -1479,7 +1546,12 @@ content.addEventListener("click", async (e) => {
   }
   if (id === "mem-reset") {
     const b = e.target.closest("button");
-    if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = "Conferma"; return; }
+    if (!b.dataset.armed) {
+      b.dataset.armed = "1";
+      b.textContent = "Conferma";
+      setTimeout(() => { if (b.isConnected && b.dataset.armed) { delete b.dataset.armed; b.textContent = "Azzera"; } }, 3500);
+      return;
+    }
     const r = await fetch("/api/profilo/storico", { method: "DELETE" });
     if (r.ok) { sg.profilo = await r.json(); render(); }
   }
@@ -1513,7 +1585,7 @@ let searchTimer = null;
 function scheduleSearch() {
   clearTimeout(searchTimer);
   const q = state.q;
-  if (q.length < 2) { state.searchRes = null; return; }
+  if (q.length < 2 || state.view === "richieste") { state.searchRes = null; return; }
   if (state.searchRes?.q === q) return;
   state.searchRes = { q, loading: true, titoli: [], persone: [] };
   searchTimer = setTimeout(async () => {
@@ -1785,6 +1857,7 @@ async function saveOmdb(chiave) {
       ? "Chiave salvata. Sto ricalcolando “I migliori” con i voti di Rotten Tomatoes: ci vuole qualche minuto."
       : "Chiave rimossa.", false);
     if (state.data) state.data.rotten_tomatoes = o.configurata;
+    scoresCache.clear();
   } catch (err) {
     if (err.status === 401) { setAdminToken(null); return showLock(true); }
     adminMsg("#a-omdb-msg", err.message, true);
@@ -1869,13 +1942,15 @@ async function loadAiModels(quiet = false) {
   if (!url) return;
   if (!quiet) adminMsg("#a-ai-msg", "Leggo i modelli disponibili…");
   try {
-    const key = $("#a-ai-key").value.trim();
+    const key = $("#a-ai-key")?.value.trim() || "";
     const r = await adminFetch("/api/admin/ai/modelli", { method: "POST", body: JSON.stringify({ url, ...(key ? { chiave: key } : {}) }) });
-    $("#a-ai-models").innerHTML = r.modelli.map((m) => `<option value="${esc(m)}"></option>`).join("");
+    const dl = $("#a-ai-models");
+    if (!dl) return;
+    dl.innerHTML = r.modelli.map((m) => `<option value="${esc(m)}"></option>`).join("");
     if (!quiet) adminMsg("#a-ai-msg", `${plural(r.modelli.length, "modello disponibile", "modelli disponibili")}: scrivi nel campo Modello per cercarlo.`, false);
   } catch (err) {
     if (err.status === 401) { setAdminToken(null); return showLock(true); }
-    if (!quiet) adminMsg("#a-ai-msg", err.message, true);
+    if (!quiet && $("#a-ai-msg")) adminMsg("#a-ai-msg", err.message, true);
   }
 }
 
@@ -2115,6 +2190,7 @@ $("#a-pin-form").addEventListener("submit", async (e) => {
     e.currentTarget.reset();
     adminMsg("#a-pin-msg", "PIN cambiato.", false);
   } catch (err) {
+    if (err.status === 401) { setAdminToken(null); return showLock(true); }
     adminMsg("#a-pin-msg", err.message, true);
   }
 });
@@ -2161,7 +2237,7 @@ $("#tipo").addEventListener("click", (e) => {
   render();
 });
 
-$("#search").addEventListener("input", (e) => { state.q = e.target.value.trim(); scheduleSearch(); renderGenres(); renderChips(); render(); });
+$("#search").addEventListener("input", (e) => { state.q = e.target.value.trim(); scheduleSearch(); renderGenres(); renderChips(); renderHero(); render(); });
 
 $("#genres").addEventListener("click", (e) => {
   const b = e.target.closest(".genre");
@@ -2243,9 +2319,9 @@ $("#hero-dots").addEventListener("click", (e) => {
 
 $("#status").addEventListener("click", async (e) => {
   if (e.target.id !== "refresh") return;
-  await fetch("/api/aggiorna", { method: "POST" });
+  await fetch("/api/aggiorna", { method: "POST" }).catch(() => {});
   renderStatus({ aggiornamento_in_corso: true });
-  setTimeout(load, 3000);
+  scheduleLoad(3000);
 });
 
 $("#detail").addEventListener("click", (e) => {

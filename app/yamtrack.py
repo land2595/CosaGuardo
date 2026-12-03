@@ -5,6 +5,7 @@ password (come dal browser) e scarica l'esportazione CSV di Impostazioni > Espor
 Si usano solo le righe con fonte TMDB (film, serie, stagioni ed episodi).
 """
 
+import asyncio
 import csv
 import io
 import logging
@@ -59,6 +60,12 @@ class Yamtrack:
         self.error: str | None = None
         self._cache: dict[str, dict] | None = None
         self._ts = 0.0
+        self._lock: asyncio.Lock | None = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     @property
     def configured(self) -> bool:
@@ -95,14 +102,17 @@ class Yamtrack:
             return {}
         if not force and self._cache is not None and time.monotonic() - self._ts < CACHE_SECONDS:
             return self._cache
-        try:
-            self._cache = parse_export(await self._download())
-            self.error = None
-            log.info("Yamtrack: %d film e serie letti", len(self._cache))
-        except YamtrackError as e:
-            self.error = str(e)
-            log.warning("%s", e)
-            if self._cache is None:
-                raise
-        self._ts = time.monotonic()
-        return self._cache
+        async with self._get_lock():
+            if not force and self._cache is not None and time.monotonic() - self._ts < CACHE_SECONDS:
+                return self._cache
+            try:
+                self._cache = parse_export(await self._download())
+                self.error = None
+                log.info("Yamtrack: %d film e serie letti", len(self._cache))
+            except YamtrackError as e:
+                self.error = str(e)
+                log.warning("%s", e)
+                if self._cache is None:
+                    raise
+            self._ts = time.monotonic()
+            return self._cache

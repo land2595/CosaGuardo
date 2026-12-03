@@ -5,9 +5,12 @@ import json
 import logging
 import os
 import re
+import threading
 from datetime import datetime, timezone
 
 import httpx
+
+from .util import atomic_write_json
 
 log = logging.getLogger("arr")
 
@@ -337,6 +340,7 @@ class Requests:
     def __init__(self, data_dir: str):
         self.file = os.path.join(data_dir, "richieste.json")
         self.items: list[dict] = []
+        self._lock = threading.Lock()
         try:
             with open(self.file, encoding="utf-8") as f:
                 self.items = json.load(f)
@@ -344,49 +348,48 @@ class Requests:
             pass
 
     def get(self, item_id: str) -> dict | None:
-        return next((r for r in self.items if r["id"] == item_id), None)
+        with self._lock:
+            return next((r for r in self.items if r["id"] == item_id), None)
 
     def add(self, item: dict, tvdb_id: int | None = None, seasons: list[int] | None = None) -> dict:
-        existing = self.get(item["id"])
-        if existing:
-            # Nuove stagioni richieste per una serie gia' in elenco
-            if item["type"] == "tv":
-                old = existing.get("stagioni")
-                existing["stagioni"] = None if seasons is None or old is None else sorted(set(old) | set(seasons))
-                self._save()
-            return existing
-        req = {
-            "id": item["id"],
-            "type": item["type"],
-            "tmdb_id": item["tmdb_id"],
-            "tvdb_id": tvdb_id,
-            "title": item["title"],
-            "year": item.get("year"),
-            "poster": item.get("poster"),
-            "backdrop": item.get("backdrop"),
-            "platforms": item.get("platforms", []),
-            "stagioni": seasons if item["type"] == "tv" else None,
-            "richiesto_il": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        self.items.insert(0, req)
-        self._save()
-        return req
+        with self._lock:
+            existing = next((r for r in self.items if r["id"] == item["id"]), None)
+            if existing:
+                # Nuove stagioni richieste per una serie gia' in elenco
+                if item["type"] == "tv":
+                    old = existing.get("stagioni")
+                    existing["stagioni"] = None if seasons is None or old is None else sorted(set(old) | set(seasons))
+                    self._save()
+                return existing
+            req = {
+                "id": item["id"],
+                "type": item["type"],
+                "tmdb_id": item["tmdb_id"],
+                "tvdb_id": tvdb_id,
+                "title": item["title"],
+                "year": item.get("year"),
+                "poster": item.get("poster"),
+                "backdrop": item.get("backdrop"),
+                "platforms": item.get("platforms", []),
+                "stagioni": seasons if item["type"] == "tv" else None,
+                "richiesto_il": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            self.items.insert(0, req)
+            self._save()
+            return req
 
     def remove(self, item_id: str) -> bool:
         """Toglie un titolo dall'elenco di CosaGuardo. Radarr, Sonarr e Plex non vengono toccati."""
-        before = len(self.items)
-        self.items = [r for r in self.items if r["id"] != item_id]
-        if len(self.items) == before:
-            return False
-        self._save()
-        return True
+        with self._lock:
+            before = len(self.items)
+            self.items = [r for r in self.items if r["id"] != item_id]
+            if len(self.items) == before:
+                return False
+            self._save()
+            return True
 
     def _save(self) -> None:
         try:
-            os.makedirs(os.path.dirname(self.file), exist_ok=True)
-            tmp = self.file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.items, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self.file)
+            atomic_write_json(self.file, self.items, indent=1)
         except OSError as e:
             log.warning("Impossibile salvare le richieste: %s", e)

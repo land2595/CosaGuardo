@@ -239,7 +239,7 @@ Per i titoli **in arrivo** TMDB non sa ancora su quale piattaforma usciranno. Co
 
 | Endpoint | Descrizione |
 |---|---|
-| `GET /api/catalogo` | Ultime uscite, prossimamente, da non perdere, tendenze e piattaforme. Filtri opzionali: `tipo=movie\|tv`, `piattaforma=netflix` (ripetibile), `q=titolo`. |
+| `GET /api/catalogo` | Ultime uscite, prossimamente, i migliori, tendenze, bambini e piattaforme. Filtri opzionali: `tipo=movie\|tv`, `categoria=commedia`, `piattaforma=netflix` (ripetibile), `q=titolo`. |
 | `GET /api/stato` | Ora dell'ultimo aggiornamento ed eventuali errori. |
 | `POST /api/aggiorna` | Forza un aggiornamento immediato. |
 | `GET /api/trailer/{movie\|tv}/{id}` | Il trailer YouTube del titolo, in italiano se disponibile. |
@@ -299,10 +299,19 @@ app/
   catalog.py     raccolta dati da TMDB, unione dei doppioni, trailer, cache
   admin.py       menu admin: PIN e impostazioni salvate in /data
   arr.py         richieste a Radarr e Sonarr
+  plex.py        libreria Plex (titoli presenti, episodi visti, voti)
+  yamtrack.py    importazione CSV dei titoli gia' visti da Yamtrack
+  imdb.py        voti dal dataset pubblico IMDb
+  rotten.py      voti Rotten Tomatoes tramite OMDb
+  youtube.py     ricerca trailer doppiati in italiano su YouTube
+  gusti.py       mi piace, voti a stelle e note personali
   liste.py       watchlist e titoli ignorati
+  profilo.py     memoria dei gusti e storico dei titoli suggeriti
+  consigli.py    "Suggeriti per te" (Claude, API OpenAI-compatibili, TMDB)
+  util.py        scritture atomiche JSON, normalizzazione e sanitizzazione URL
   main.py        server FastAPI e aggiornamento periodico
   static/        interfaccia (HTML, CSS, JS, font)
-tests/           test e finto server TMDB
+tests/           test e server finti (TMDB, Radarr, Sonarr, Plex, Yamtrack)
 ```
 
 ---

@@ -16,12 +16,13 @@ import logging
 import os
 import re
 import time
-import unicodedata
 from collections import Counter
 from datetime import date, datetime, timezone
 
 import anthropic
 import httpx
+
+from .util import atomic_write_json, norm as _norm
 
 log = logging.getLogger("consigli")
 
@@ -100,7 +101,7 @@ class AiError(RuntimeError):
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _names(items: list[dict]) -> str:
@@ -211,11 +212,6 @@ def build_prompt(gusti: list[dict], visti: dict[str, dict], platforms: list[str]
 SEEN_STATES = ("Completed", "In progress", "Paused")
 
 
-def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
-
-
 def clean_profile(text: str, gusti: list[dict]) -> str:
     """Ripulisce la memoria scritta dal modello.
 
@@ -253,7 +249,7 @@ def clean_profile(text: str, gusti: list[dict]) -> str:
             value = line
         else:
             continue
-        if key != "Autori e interpreti":
+        if current != "Autori e interpreti":
             value = fix_parens(value)
         value = value.strip(" ;.")
         if value and value != "-" and value not in sections[current]:
@@ -424,7 +420,7 @@ class Consigli:
     async def _complete(self, system: str, prompt: str, schema: dict, key: str, example: str,
                         max_tokens: int, effort: str) -> dict:
         if self.provider == "openai":
-            return await self._ask_openai(system, prompt, schema, key, example)
+            return await self._ask_openai(system, prompt, schema, key, example, max_tokens)
         return await self._ask_claude(system, prompt, schema, key, max_tokens, effort)
 
     async def _ask_claude(self, system: str, prompt: str, schema: dict, key: str, max_tokens: int,
@@ -513,23 +509,43 @@ class Consigli:
         if models and model not in models:
             raise AiError(f"Il modello «{model}» non c'e' tra quelli offerti da {base_url}.")
 
-    async def _ask_openai(self, system: str, prompt: str, schema: dict, key: str, example: str) -> dict:
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
-        structured = {"type": "json_schema", "json_schema": {"name": key, "strict": True, "schema": schema}}
-        try:
-            async with self._http(self.api_key, self.base_url) as client:
-                r = await client.post("/chat/completions", json={
-                    "model": self.model, "messages": messages, "response_format": structured})
-                unsupported = any(w in r.text.lower() for w in ("response_format", "json_schema", "structured"))
-                if r.status_code in (400, 422) and unsupported:
-                    # Modello senza risposte con schema: si chiede il JSON nel testo
-                    plain = messages[:1] + [{"role": "user", "content": prompt + (
-                        "\n\nRispondi solo con un oggetto JSON, senza altro testo, in questa forma: " + example)}]
-                    r = await client.post("/chat/completions", json={"model": self.model, "messages": plain})
-        except httpx.HTTPError as e:
-            raise AiError(f"Servizio AI non raggiungibile: {e}") from e
+    async def _post_openai(self, client: httpx.AsyncClient, payload: dict) -> tuple[int, str, str | None, httpx.Response | None]:
+        """Invia la richiesta /chat/completions; supporta sia risposte JSON sia streaming SSE."""
+        if payload.get("stream"):
+            async with client.stream("POST", "/chat/completions", json=payload) as r:
+                if r.status_code != 200:
+                    await r.aread()
+                    return r.status_code, "", None, r
+                ctype = r.headers.get("content-type", "")
+                if "text/event-stream" in ctype:
+                    chunks: list[str] = []
+                    finish = None
+                    async for line in r.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            ev = json.loads(raw)
+                        except ValueError:
+                            continue
+                        choice = (ev.get("choices") or [{}])[0]
+                        delta = (choice.get("delta") or {}).get("content")
+                        if isinstance(delta, str):
+                            chunks.append(delta)
+                        if choice.get("finish_reason"):
+                            finish = choice["finish_reason"]
+                    return 200, "".join(chunks), finish, None
+                await r.aread()
+                return self._parse_openai_json(r)
+        r = await client.post("/chat/completions", json=payload)
         if r.status_code != 200:
-            raise self._http_error(r)
+            return r.status_code, "", None, r
+        return self._parse_openai_json(r)
+
+    @staticmethod
+    def _parse_openai_json(r: httpx.Response) -> tuple[int, str, str | None, None]:
         try:
             choice = r.json()["choices"][0]
         except (ValueError, KeyError, IndexError, TypeError) as e:
@@ -537,9 +553,35 @@ class Consigli:
         content = (choice.get("message") or {}).get("content")
         if isinstance(content, list):  # alcuni servizi restituiscono blocchi di testo
             content = "".join(c.get("text", "") for c in content if isinstance(c, dict))
+        return 200, content or "", choice.get("finish_reason"), None
+
+    async def _ask_openai(self, system: str, prompt: str, schema: dict, key: str, example: str,
+                          max_tokens: int = MAX_TOKENS) -> dict:
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        structured = {"type": "json_schema", "json_schema": {"name": key, "strict": True, "schema": schema}}
+        payload: dict = {"model": self.model, "messages": messages, "response_format": structured}
+        if max_tokens <= 16000:
+            payload["max_tokens"] = max_tokens
+        else:
+            payload["stream"] = True
+        try:
+            async with self._http(self.api_key, self.base_url) as client:
+                status, content, finish, err_resp = await self._post_openai(client, payload)
+                if status in (400, 422) and err_resp is not None:
+                    low = err_resp.text.lower()
+                    if any(w in low for w in ("response_format", "json_schema", "structured")):
+                        # Modello senza risposte con schema: si chiede il JSON nel testo
+                        plain = messages[:1] + [{"role": "user", "content": prompt + (
+                            "\n\nRispondi solo con un oggetto JSON, senza altro testo, in questa forma: " + example)}]
+                        fallback = {k: v for k, v in payload.items() if k != "response_format"} | {"messages": plain}
+                        status, content, finish, err_resp = await self._post_openai(client, fallback)
+        except httpx.HTTPError as e:
+            raise AiError(f"Servizio AI non raggiungibile: {e}") from e
+        if status != 200 and err_resp is not None:
+            raise self._http_error(err_resp)
         if not content:
             raise AiError("Il modello non ha risposto a questa richiesta.")
-        return _json_from_text(content, key, partial=choice.get("finish_reason") == "length")
+        return _json_from_text(content, key, partial=finish == "length")
 
     # ------------------------------------------------------- generazione
 
@@ -549,8 +591,11 @@ class Consigli:
             return False
         if self.data.get("fonte") != ("ai" if self.configured else "tmdb"):
             return True
-        if self.configured and self.data.get("modello") != self.label:
-            return True  # cambiato modello o servizio
+        if self.configured:
+            if self.data.get("modello") != self.label:
+                return True  # cambiato servizio o modello OpenAI
+            if self.data.get("modello_id") and self.data.get("modello_id") != self.model:
+                return True  # cambiato modello Claude (es. Haiku -> Opus)
         return self.data.get("gusti") != gusti_modified
 
     def needs_update(self, gusti_modified: str | None, has_tastes: bool) -> bool:
@@ -596,7 +641,8 @@ class Consigli:
                 source = "tmdb"
             await catalog._add_ratings(items)
             self.data = {"titoli": items, "generato": _now(), "gusti": modified, "fonte": source, "errore": None,
-                         "modello": self.label if source == "ai" else None}
+                         "modello": self.label if source == "ai" else None,
+                         "modello_id": self.model if source == "ai" else None}
             log.info("Suggeriti per te: %d titoli (%s)", len(items), source)
         except Exception as e:  # noqa: BLE001 - l'errore viene mostrato nella pagina
             msg = str(e) if isinstance(e, AiError) else f"Suggerimenti non riusciti: {e}"
@@ -607,48 +653,63 @@ class Consigli:
             self._save()
 
     async def _resolve(self, catalog, raw: list[dict], exclude: set[str]) -> list[dict]:
-        """Cerca su TMDB ogni titolo suggerito da Claude."""
-        async def one(s: dict) -> dict | None:
-            kind = "movie" if s.get("tipo") == "film" else "tv"
-            year = s.get("anno") if isinstance(s.get("anno"), int) else None
-            tmdb_id = None
-            for title in dict.fromkeys(t for t in (s.get("titolo_originale"), s.get("titolo")) if t):
-                tmdb_id = await catalog.search(kind, title, year)
-                if tmdb_id:
-                    break
-            if not tmdb_id or f"{kind}-{tmdb_id}" in exclude:
-                return None
-            item = await catalog.item_for(kind, tmdb_id)
-            return item | {"motivo": s.get("motivo") or ""} if item else None
+        """Cerca su TMDB ogni titolo suggerito dall'AI riutilizzando una sola connessione."""
+        entries = [s for s in raw if isinstance(s, dict)]
+        if not entries:
+            return []
+        async with catalog._client() as client:
+            async def one(s: dict) -> dict | None:
+                kind = "movie" if s.get("tipo") == "film" else "tv"
+                year = s.get("anno") if isinstance(s.get("anno"), int) else None
+                tmdb_id = None
+                for title in dict.fromkeys(t for t in (s.get("titolo_originale"), s.get("titolo")) if t):
+                    tmdb_id = await catalog.search(kind, title, year, client=client)
+                    if tmdb_id:
+                        break
+                if not tmdb_id or f"{kind}-{tmdb_id}" in exclude:
+                    return None
+                item = await catalog.item_for(kind, tmdb_id, client=client)
+                return item | {"motivo": s.get("motivo") or ""} if item else None
 
-        found = await asyncio.gather(*(one(s) for s in raw if isinstance(s, dict)), return_exceptions=True)
-        items, seen = [], set()
+            found = await asyncio.gather(*(one(s) for s in entries), return_exceptions=True)
+        items, seen, errors = [], set(), 0
         for it in found:
             if isinstance(it, dict) and it["id"] not in seen:
                 seen.add(it["id"])
                 items.append(it)
             elif isinstance(it, Exception):
+                errors += 1
                 log.warning("Titolo suggerito non trovato su TMDB: %s", it)
+        if not items and errors == len(entries):
+            raise AiError("TMDB non raggiungibile durante la verifica dei suggerimenti: riprova tra poco.")
         return items
 
     async def _from_tmdb(self, catalog, gusti: list[dict], exclude: set[str]) -> list[dict]:
         """Senza AI: i titoli consigliati da TMDB per quelli che ti sono piaciuti di piu'."""
         liked = [g for g in gusti if g.get("mi_piace") or (g.get("voto") or 0) >= 4]
         liked.sort(key=lambda g: -(g.get("voto") or 3))
-        recs = await asyncio.gather(*(catalog.recommendations(g["type"], g["tmdb_id"]) for g in liked[:40]),
-                                    return_exceptions=True)
-        votes: Counter = Counter()
-        source: dict[tuple, str] = {}
-        for g, lst in zip(liked, recs):
-            if isinstance(lst, Exception):
-                continue
-            for rank, key in enumerate(lst[:20]):
-                votes[key] += (g.get("voto") or 3) * (20 - rank)
-                source.setdefault(key, g.get("title") or "")
-        ranked = [k for k, _ in votes.most_common() if f"{k[0]}-{k[1]}" not in exclude]
-        best = ([k for k in ranked if k[0] == "movie"][:HOW_MANY_FILMS] +
-                [k for k in ranked if k[0] == "tv"][:HOW_MANY_SERIES])
-        items = await asyncio.gather(*(catalog.item_for(k, i) for k, i in best), return_exceptions=True)
+        if not liked:
+            return []
+        async with catalog._client() as client:
+            recs = await asyncio.gather(
+                *(catalog.recommendations(g["type"], g["tmdb_id"], client=client) for g in liked[:40]),
+                return_exceptions=True,
+            )
+            if recs and all(isinstance(r, Exception) for r in recs):
+                raise AiError("TMDB non raggiungibile: riprova tra poco.")
+            votes: Counter = Counter()
+            source: dict[tuple, str] = {}
+            for g, lst in zip(liked, recs):
+                if isinstance(lst, Exception):
+                    continue
+                for rank, key in enumerate(lst[:20]):
+                    votes[key] += (g.get("voto") or 3) * (20 - rank)
+                    source.setdefault(key, g.get("title") or "")
+            ranked = [k for k, _ in votes.most_common() if f"{k[0]}-{k[1]}" not in exclude]
+            best = ([k for k in ranked if k[0] == "movie"][:HOW_MANY_FILMS] +
+                    [k for k in ranked if k[0] == "tv"][:HOW_MANY_SERIES])
+            items = await asyncio.gather(*(catalog.item_for(k, i, client=client) for k, i in best),
+                                         return_exceptions=True)
         return [it | {"motivo": f"Perché ti è piaciuto «{source[k]}»."}
                 for k, it in zip(best, items) if isinstance(it, dict)]
 
@@ -657,10 +718,6 @@ class Consigli:
 
     def _save(self) -> None:
         try:
-            os.makedirs(os.path.dirname(self.file), exist_ok=True)
-            tmp = self.file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self.file)
+            atomic_write_json(self.file, self.data)
         except OSError as e:
             log.warning("Impossibile salvare i suggerimenti: %s", e)

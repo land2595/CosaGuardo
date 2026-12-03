@@ -17,7 +17,7 @@ from .admin import SERVICES, Admin, PinError
 from .arr import ASSENTE, SCONOSCIUTO, ArrError, Radarr, Requests, Sonarr
 from .catalog import CATEGORIES, Catalog, TMDBError
 from .consigli import DEFAULT_MODEL, DEFAULT_OPENAI_URL, MODELS, PROVIDERS, AiError, Consigli
-from .gusti import Gusti, GustiError
+from .gusti import ID_RE, Gusti, GustiError
 from .liste import LISTE, Liste, ListeError
 from .profilo import Profilo
 from .yamtrack import Yamtrack, YamtrackError
@@ -61,6 +61,14 @@ APP_VERSION = (os.getenv("APP_VERSION") or "dev")[:7]
 ASSET_VERSION = _static_hash()
 
 
+def _spawn(coro) -> asyncio.Task:
+    """Avvia un task in background mantenendone il riferimento fino al termine."""
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
+
+
 async def refresher() -> None:
     """Aggiorna il catalogo all'avvio (se la cache e' vecchia) e poi periodicamente."""
     if catalog.is_stale():
@@ -76,8 +84,13 @@ async def lifespan(_: FastAPI):
     task = asyncio.create_task(refresher())
     yield
     task.cancel()
+    pending = list(_tasks)
+    for t in pending:
+        t.cancel()
     with suppress(asyncio.CancelledError):
         await task
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 app = FastAPI(title="CosaGuardo", lifespan=lifespan)
@@ -137,7 +150,7 @@ def get_stato():
 @app.post("/api/aggiorna")
 async def post_aggiorna():
     if not catalog.refreshing:
-        asyncio.create_task(catalog.refresh())
+        _spawn(catalog.refresh())
     return {"ok": True}
 
 
@@ -157,7 +170,7 @@ async def post_chiave(body: Chiave):
         await catalog.set_key(body.chiave)
     except TMDBError as e:
         raise HTTPException(400, str(e)) from e
-    asyncio.create_task(catalog.refresh())
+    _spawn(catalog.refresh())
     return {"ok": True}
 
 
@@ -257,6 +270,17 @@ def _find(item_id: str) -> dict | None:
             or requests.get(item_id))
 
 
+async def _find_or_fetch(item_id: str) -> dict | None:
+    """Come _find, ma per titoli aperti dalla ricerca libera o da un attore li carica da TMDB."""
+    found = _find(item_id)
+    if found:
+        return found
+    if not ID_RE.match(item_id):
+        return None
+    kind, _, tmdb = item_id.partition("-")
+    return await catalog.item_for(kind, int(tmdb))
+
+
 @app.get("/api/servizi")
 def get_servizi():
     return {"radarr": radarr.configured, "sonarr": sonarr.configured, "plex": plex.configured,
@@ -302,7 +326,10 @@ async def get_richieste():
 
 @app.get("/api/richieste/{item_id}")
 async def get_richiesta(item_id: str):
-    item = requests.get(item_id) or _find(item_id)
+    try:
+        item = requests.get(item_id) or await _find_or_fetch(item_id)
+    except TMDBError as e:
+        raise HTTPException(502, str(e)) from e
     if not item:
         raise HTTPException(404, "Titolo non trovato.")
     svc = _service(item["type"])
@@ -359,7 +386,10 @@ class NuovaRichiesta(BaseModel):
 
 @app.post("/api/richieste")
 async def post_richiesta(body: NuovaRichiesta):
-    item = _find(body.id)
+    try:
+        item = await _find_or_fetch(body.id)
+    except TMDBError as e:
+        raise HTTPException(502, str(e)) from e
     if not item:
         raise HTTPException(404, "Titolo non trovato.")
     svc = _service(item["type"])
@@ -547,9 +577,7 @@ async def _generate() -> None:
 
 
 def _start_generation() -> None:
-    task = asyncio.create_task(_generate())
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    _spawn(_generate())
 
 
 def _suggeriti_state() -> dict:
@@ -561,12 +589,21 @@ def _suggeriti_state() -> dict:
             "da_aggiornare": _stale(), "profilo": profilo.public()}
 
 
+def _is_newer(a: str | None, b: str | None) -> bool:
+    if not a or not b:
+        return False
+    try:
+        return datetime.fromisoformat(a) > datetime.fromisoformat(b)
+    except ValueError:
+        return a > b
+
+
 def _stale() -> bool:
     """I suggerimenti non tengono conto di giudizi, servizio AI o correzioni al profilo piu' recenti."""
     generated = consigli.data.get("generato")
     edited = profilo.edited_by_user
     return consigli.stale(gusti.modified) or bool(
-        consigli.configured and generated and edited and edited > generated)
+        consigli.configured and _is_newer(edited, generated))
 
 
 @app.get("/api/suggeriti")
@@ -673,9 +710,9 @@ def post_admin_pin(body: Pin):
 
 
 @app.put("/api/admin/pin")
-def put_admin_pin(body: CambioPin, _: str = Depends(require_admin)):
+def put_admin_pin(body: CambioPin, token: str = Depends(require_admin)):
     try:
-        admin.change_pin(body.attuale, body.nuovo)
+        admin.change_pin(body.attuale, body.nuovo, keep_token=token)
     except PinError as e:
         raise _pin_error(e) from e
     return {"ok": True}
@@ -773,7 +810,7 @@ async def put_admin_omdb(body: ChiaveOmdb, _: str = Depends(require_admin)):
     # Ricalcola subito "I migliori" con i voti di Rotten Tomatoes
     catalog.force_best()
     if not catalog.refreshing:
-        asyncio.create_task(catalog.refresh())
+        _spawn(catalog.refresh())
     return _omdb_state()
 
 
@@ -838,7 +875,13 @@ async def put_admin_ai(body: AiImpostazioni, _: str = Depends(require_admin)):
     current = _ai_conf(provider)
     key = current["chiave"] if body.chiave is None else body.chiave.strip()
     model = (current["modello"] if body.modello is None else body.modello).strip()
-    url = (body.url or current["url"] or "").strip().rstrip("/") or None
+    if provider == "openai":
+        raw_url = current["url"] if body.url is None else body.url.strip().rstrip("/")
+        url = raw_url or (settings.openai_base_url or DEFAULT_OPENAI_URL).rstrip("/")
+        saved_url = raw_url
+    else:
+        url = None
+        saved_url = ""
     if url and not url.startswith(("http://", "https://")):
         raise HTTPException(400, "L'indirizzo deve iniziare con http:// o https://")
     if key:
@@ -851,7 +894,7 @@ async def put_admin_ai(body: AiImpostazioni, _: str = Depends(require_admin)):
         admin.set_value(f"{prefix}_chiave", key)
     admin.set_value(f"{prefix}_modello", model)
     if provider == "openai" and body.url is not None:
-        admin.set_value("openai_url", url or "")
+        admin.set_value("openai_url", saved_url)
     admin.set_value("ai_provider", provider)
     apply_ai_settings()
     consigli.data["errore"] = None
@@ -867,8 +910,12 @@ class ElencoModelli(BaseModel):
 async def post_admin_ai_models(body: ElencoModelli, _: str = Depends(require_admin)):
     """I modelli offerti da un servizio compatibile OpenAI, per sceglierli dal menu."""
     conf = _ai_conf("openai")
+    url = (body.url or conf["url"] or "").strip().rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(400, "L'indirizzo deve iniziare con http:// o https://")
+    key = (body.chiave or conf["chiave"] or "").strip()
     try:
-        return {"modelli": await consigli.list_models(body.chiave or conf["chiave"], body.url or conf["url"])}
+        return {"modelli": await consigli.list_models(key, url)}
     except AiError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -910,7 +957,12 @@ def _yamtrack_state(titoli: int | None = None) -> dict:
 
 @app.get("/api/admin/yamtrack")
 async def get_admin_yamtrack(_: str = Depends(require_admin)):
-    titoli = len(await _visti()) if yamtrack.configured else None
+    titoli = None
+    if yamtrack.configured:
+        try:
+            titoli = len(await yamtrack.watched())
+        except YamtrackError:
+            titoli = None
     return _yamtrack_state(titoli)
 
 
@@ -978,11 +1030,16 @@ async def cache_headers(request: Request, call_next):
     return response
 
 
+_INDEX_HTML = re.sub(
+    r'(/static/[\w./-]+\.(?:css|js|svg))"',
+    rf'\1?v={ASSET_VERSION}"',
+    (STATIC / "index.html").read_text(encoding="utf-8"),
+)
+
+
 @app.get("/")
 def index():
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
-    html = re.sub(r'(/static/[\w./-]+\.(?:css|js|svg))"', rf'\1?v={ASSET_VERSION}"', html)
-    return HTMLResponse(html)
+    return HTMLResponse(_INDEX_HTML)
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

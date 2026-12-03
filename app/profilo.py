@@ -12,7 +12,10 @@ Salvata in /data/profilo.json.
 import json
 import logging
 import os
+import threading
 from datetime import datetime, timezone
+
+from .util import atomic_write_json
 
 log = logging.getLogger("profilo")
 
@@ -29,6 +32,7 @@ class Profilo:
     def __init__(self, data_dir: str):
         self.file = os.path.join(data_dir, "profilo.json")
         self.data: dict = {"testo": "", "aggiornato": None, "autore": None, "storico": [], "versione": VERSION}
+        self._lock = threading.Lock()
         try:
             with open(self.file, encoding="utf-8") as f:
                 saved = json.load(f)
@@ -42,53 +46,57 @@ class Profilo:
 
     @property
     def text(self) -> str:
-        return self.data.get("testo") or ""
+        with self._lock:
+            return self.data.get("testo") or ""
 
     @property
     def history(self) -> list[dict]:
         """Dal suggerimento piu' recente."""
-        return list(reversed(self.data.get("storico") or []))
+        with self._lock:
+            return list(reversed(self.data.get("storico") or []))
 
     @property
     def history_ids(self) -> set[str]:
-        return {h["id"] for h in self.data.get("storico") or []}
+        with self._lock:
+            return {h["id"] for h in self.data.get("storico") or []}
 
     @property
     def edited_by_user(self) -> str | None:
         """Quando l'hai corretto tu l'ultima volta (None se l'ultima versione e' dell'AI)."""
-        return self.data["aggiornato"] if self.data.get("autore") == "utente" else None
+        with self._lock:
+            return self.data["aggiornato"] if self.data.get("autore") == "utente" else None
 
     def public(self) -> dict:
-        return {"testo": self.text, "aggiornato": self.data.get("aggiornato"), "autore": self.data.get("autore"),
-                "suggeriti": len(self.data.get("storico") or [])}
+        with self._lock:
+            return {"testo": self.data.get("testo") or "", "aggiornato": self.data.get("aggiornato"),
+                    "autore": self.data.get("autore"), "suggeriti": len(self.data.get("storico") or [])}
 
     def set_text(self, text: str, author: str) -> None:
         text = "\n".join(line.rstrip() for line in str(text or "").strip().splitlines())
-        self.data |= {"testo": text[:TEXT_MAX], "aggiornato": _now(), "autore": author if text else None}
-        self._save()
+        with self._lock:
+            self.data |= {"testo": text[:TEXT_MAX], "aggiornato": _now(), "autore": author if text else None}
+            self._save()
 
     def add_history(self, items: list[dict]) -> None:
-        known = self.history_ids
         when = _now()[:10]
-        storico = self.data.setdefault("storico", [])
-        for it in items:
-            if it.get("id") and it["id"] not in known:
-                known.add(it["id"])
-                storico.append({"id": it["id"], "title": it.get("title"), "year": it.get("year"),
-                                "type": it.get("type"), "data": when})
-        del storico[:-HISTORY_MAX]
-        self._save()
+        with self._lock:
+            storico = self.data.setdefault("storico", [])
+            known = {h["id"] for h in storico}
+            for it in items:
+                if it.get("id") and it["id"] not in known:
+                    known.add(it["id"])
+                    storico.append({"id": it["id"], "title": it.get("title"), "year": it.get("year"),
+                                    "type": it.get("type"), "data": when})
+            del storico[:-HISTORY_MAX]
+            self._save()
 
     def reset_history(self) -> None:
-        self.data["storico"] = []
-        self._save()
+        with self._lock:
+            self.data["storico"] = []
+            self._save()
 
     def _save(self) -> None:
         try:
-            os.makedirs(os.path.dirname(self.file), exist_ok=True)
-            tmp = self.file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self.file)
+            atomic_write_json(self.file, self.data)
         except OSError as e:
             log.warning("Impossibile salvare il profilo: %s", e)

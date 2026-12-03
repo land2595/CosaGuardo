@@ -8,6 +8,7 @@ import asyncio
 import gzip
 import logging
 import os
+import tempfile
 import time
 
 import httpx
@@ -26,6 +27,12 @@ class ImdbRatings:
         # Voti gia' letti dal file (None = titolo non presente), validi finche' il file non cambia
         self._mem: dict[str, tuple[float, int] | None] = {}
         self._mem_mtime = 0.0
+        self._lock: asyncio.Lock | None = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=120, follow_redirects=True)
@@ -37,15 +44,26 @@ class ImdbRatings:
             return False
 
     async def _download(self) -> None:
-        tmp = self.file + ".tmp"
-        os.makedirs(os.path.dirname(self.file), exist_ok=True)
-        async with self._client() as client, client.stream("GET", self.url) as r:
-            r.raise_for_status()
-            with open(tmp, "wb") as f:
-                async for chunk in r.aiter_bytes(1 << 16):
-                    f.write(chunk)
-        os.replace(tmp, self.file)
-        log.info("Voti IMDb aggiornati (%d KB)", os.path.getsize(self.file) // 1024)
+        directory = os.path.dirname(self.file) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, prefix=".imdb-", suffix=".tmp")
+        try:
+            async with self._client() as client, client.stream("GET", self.url) as r:
+                r.raise_for_status()
+                with os.fdopen(fd, "wb") as f:
+                    fd = -1
+                    async for chunk in r.aiter_bytes(1 << 16):
+                        f.write(chunk)
+            os.replace(tmp, self.file)
+            log.info("Voti IMDb aggiornati (%d KB)", os.path.getsize(self.file) // 1024)
+        except Exception:
+            if fd >= 0:
+                os.close(fd)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def _read(self, wanted: set[str]) -> dict[str, tuple[float, int]]:
         out: dict[str, tuple[float, int]] = {}
@@ -66,13 +84,16 @@ class ImdbRatings:
         if not self.enabled or not ids:
             return {}
         if not self._fresh():
-            try:
-                await self._download()
-            except (httpx.HTTPError, OSError) as e:
-                log.warning("Impossibile scaricare i voti IMDb: %s", e)
-        if not os.path.exists(self.file):
+            async with self._get_lock():
+                if not self._fresh():
+                    try:
+                        await self._download()
+                    except (httpx.HTTPError, OSError) as e:
+                        log.warning("Impossibile scaricare i voti IMDb: %s", e)
+        try:
+            mtime = os.path.getmtime(self.file)
+        except OSError:
             return {}
-        mtime = os.path.getmtime(self.file)
         if mtime != self._mem_mtime:
             self._mem, self._mem_mtime = {}, mtime
         missing = ids - self._mem.keys()

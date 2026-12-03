@@ -9,6 +9,14 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _language(default: str = "it-IT") -> str:
+    val = os.getenv("LANGUAGE", "").strip()
+    # Su Linux LANGUAGE e' spesso una lista POSIX di sistema (es. "en_US:en"), non un codice TMDB
+    if not val or ":" in val or "_" in val:
+        return default
+    return val
+
+
 # Piattaforme mostrate nell'app. Ogni piattaforma raggruppa le varianti con cui
 # TMDB/JustWatch la elencano in Italia (es. "Netflix" e "Netflix Standard with Ads").
 # La chiave e' l'identificativo usato nei filtri, "match" sono sottostringhe
@@ -32,7 +40,7 @@ class Settings:
     tmdb_api_key: str = field(default_factory=lambda: os.getenv("TMDB_API_KEY", "").strip())
     tmdb_base_url: str = field(default_factory=lambda: os.getenv("TMDB_BASE_URL", "https://api.themoviedb.org/3"))
     region: str = field(default_factory=lambda: os.getenv("REGION", "IT"))
-    language: str = field(default_factory=lambda: os.getenv("LANGUAGE", "it-IT"))
+    language: str = field(default_factory=lambda: _language("it-IT"))
     # Finestra temporale (giorni) entro cui un titolo e' considerato "uscita recente"
     movie_days: int = field(default_factory=lambda: _int("MOVIE_DAYS", 90))
     tv_days: int = field(default_factory=lambda: _int("TV_DAYS", 30))

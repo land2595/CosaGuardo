@@ -10,23 +10,19 @@ import json
 import logging
 import os
 import re
-import unicodedata
 
 import httpx
+
+from .util import norm
 
 log = logging.getLogger("youtube")
 
 YOUTUBE_URL = os.getenv("YOUTUBE_URL", "https://www.youtube.com").rstrip("/")
-_DATA = re.compile(r"(?:var ytInitialData|window\[\"ytInitialData\"\])\s*=\s*(\{.+?\});\s*</script>", re.S)
+_MARKER = re.compile(r"""(?:var\s+ytInitialData|window\[["']ytInitialData["']\])\s*=\s*""")
 _SUB = re.compile(r"\bsub(?:titled|bed|s)?\b[\s\-.]*(?:ita|italiano)\b|\bsottotitol")
 _ITA = re.compile(r"\b(?:ita|italiano|italiana|doppiato)\b")
 _TRAILER = re.compile(r"\b(?:trailer|teaser)\b")
 _NOT = re.compile(r"\b(?:reaction|recensione|review|analisi|spiegazione|fan ?made|parodia|scena|clip|making of)\b")
-
-
-def norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 
 def _seconds(length: str) -> int:
@@ -34,6 +30,17 @@ def _seconds(length: str) -> int:
     for part in (length or "").split(":"):
         total = total * 60 + (int(part) if part.isdigit() else 0)
     return total
+
+
+def _extract_data(html: str) -> dict | None:
+    m = _MARKER.search(html or "")
+    if not m:
+        return None
+    try:
+        data, _ = json.JSONDecoder().raw_decode(html, m.end())
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _videos(data) -> list[dict]:
@@ -110,11 +117,7 @@ class YouTube:
         except httpx.HTTPError as e:
             log.warning("Ricerca YouTube non riuscita: %s", e)
             return None
-        m = _DATA.search(r.text)
-        if not m:
-            return None
-        try:
-            data = json.loads(m.group(1))
-        except ValueError:
+        data = _extract_data(r.text)
+        if not data:
             return None
         return pick(_videos(data), titles)

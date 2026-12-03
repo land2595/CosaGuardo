@@ -17,6 +17,9 @@ from datetime import date
 
 import httpx
 
+from .arr import describe_network_error
+from .util import atomic_write_json
+
 log = logging.getLogger("rotten")
 
 OMDB_URL = "https://www.omdbapi.com/"
@@ -46,11 +49,17 @@ class RottenTomatoes:
         self.url = url or os.getenv("OMDB_URL", OMDB_URL)
         self.error: str | None = None
         self.data: dict = {"voti": {}, "giorno": "", "usate": 0}
+        self._lock: asyncio.Lock | None = None
         try:
             with open(self.file, encoding="utf-8") as f:
                 self.data |= json.load(f)
         except (OSError, ValueError):
             pass
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     @property
     def configured(self) -> bool:
@@ -65,11 +74,7 @@ class RottenTomatoes:
 
     def _save(self) -> None:
         try:
-            os.makedirs(os.path.dirname(self.file), exist_ok=True)
-            tmp = self.file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f)
-            os.replace(tmp, self.file)
+            atomic_write_json(self.file, self.data, ensure_ascii=True)
         except OSError as e:
             log.warning("Impossibile salvare i voti Rotten Tomatoes: %s", e)
 
@@ -93,9 +98,14 @@ class RottenTomatoes:
     async def _fetch(self, client: httpx.AsyncClient, imdb_id: str, key: str | None = None) -> int | None:
         r = await client.get(self.url, params={"apikey": key or self.api_key, "i": imdb_id, "tomatoes": "true"})
         if r.status_code == 401:
-            body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            try:
+                body = r.json()
+            except ValueError:
+                body = {}
             raise OmdbError(body.get("Error") or "Chiave OMDb non valida.")
-        r.raise_for_status()
+        if r.status_code >= 400:
+            # Non usare raise_for_status(): l'URL contiene la chiave API
+            raise OmdbError(f"OMDb ha risposto con un errore ({r.status_code}).")
         body = r.json()
         if body.get("Response") == "False":
             err = body.get("Error", "")
@@ -114,8 +124,9 @@ class RottenTomatoes:
                 if "invalid" in msg.lower() or "no api key" in msg.lower() or "non valida" in msg.lower():
                     raise OmdbError("Chiave OMDb non valida: controlla di averla attivata dal link nella mail.") from e
                 raise
-            except httpx.HTTPError as e:
-                raise OmdbError(f"OMDb non raggiungibile: {e}") from e
+            except (httpx.HTTPError, ValueError) as e:
+                reason = describe_network_error(e) if isinstance(e, httpx.HTTPError) else str(e)
+                raise OmdbError(f"OMDb non raggiungibile: {reason}") from e
 
     async def lookup(self, wanted: list[tuple[str, int]]) -> dict[str, int]:
         """{"tt123": 93} per gli id (in ordine di priorita', con l'anno di uscita) che hanno il Tomatometer.
@@ -123,47 +134,52 @@ class RottenTomatoes:
         Prima usa i voti salvati; quelli mancanti o vecchi li chiede a OMDb finche' resta
         budget giornaliero, partendo dai primi della lista.
         """
-        now = time.time()
-        votes = self.data["voti"]
-        todo = []
-        for imdb_id, year in wanted:
-            v = votes.get(imdb_id)
-            if not v or now - v.get("ts", 0) > self._ttl(v.get("rt"), year):
-                todo.append(imdb_id)
-        if self.configured and todo:
-            budget = max(0, self.daily_limit - self.used_today)
-            todo = todo[:budget]
-            sem = asyncio.Semaphore(5)
-            stop = False
+        async with self._get_lock():
+            now = time.time()
+            votes = self.data["voti"]
+            todo, seen = [], set()
+            for imdb_id, year in wanted:
+                if not imdb_id or imdb_id in seen:
+                    continue
+                seen.add(imdb_id)
+                v = votes.get(imdb_id)
+                if not v or now - v.get("ts", 0) > self._ttl(v.get("rt"), year):
+                    todo.append(imdb_id)
+            if self.configured and todo:
+                budget = max(0, self.daily_limit - self.used_today)
+                todo = todo[:budget]
+                sem = asyncio.Semaphore(5)
+                stop = False
 
-            async def one(client, imdb_id):
-                nonlocal stop
-                if stop:
-                    return
-                async with sem:
+                async def one(client, imdb_id):
+                    nonlocal stop
                     if stop:
                         return
-                    try:
-                        rt = await self._fetch(client, imdb_id)
-                    except OmdbError as e:
-                        stop = True
-                        self.error = str(e)
-                        if "limit" in str(e).lower():
-                            # Quota del giorno finita: si riprova domani
-                            self.data["giorno"], self.data["usate"] = date.today().isoformat(), self.daily_limit
-                        log.warning("OMDb: %s", e)
-                        return
-                    except (httpx.HTTPError, ValueError) as e:
-                        log.warning("OMDb non risponde per %s: %s", imdb_id, e)
-                        return
-                    self._count()
-                    votes[imdb_id] = {"rt": rt, "ts": now}
+                    async with sem:
+                        if stop:
+                            return
+                        try:
+                            rt = await self._fetch(client, imdb_id)
+                        except OmdbError as e:
+                            stop = True
+                            self.error = str(e)
+                            if "limit" in str(e).lower():
+                                # Quota del giorno finita: si riprova domani
+                                self.data["giorno"], self.data["usate"] = date.today().isoformat(), self.daily_limit
+                            log.warning("OMDb: %s", e)
+                            return
+                        except (httpx.HTTPError, ValueError) as e:
+                            reason = describe_network_error(e) if isinstance(e, httpx.HTTPError) else str(e)
+                            log.warning("OMDb non risponde per %s: %s", imdb_id, reason)
+                            return
+                        self._count()
+                        votes[imdb_id] = {"rt": rt, "ts": now}
 
-            async with self._client() as client:
-                await asyncio.gather(*(one(client, i) for i in todo))
-            if not stop:
-                self.error = None
-            self._save()
-            if todo:
-                log.info("Voti Rotten Tomatoes aggiornati: %d richieste a OMDb oggi", self.used_today)
-        return {i: votes[i]["rt"] for i, _ in wanted if (votes.get(i) or {}).get("rt") is not None}
+                async with self._client() as client:
+                    await asyncio.gather(*(one(client, i) for i in todo))
+                if not stop:
+                    self.error = None
+                self._save()
+                if todo:
+                    log.info("Voti Rotten Tomatoes aggiornati: %d richieste a OMDb oggi", self.used_today)
+            return {i: votes[i]["rt"] for i, _ in wanted if (votes.get(i) or {}).get("rt") is not None}

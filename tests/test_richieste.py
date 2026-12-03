@@ -465,3 +465,69 @@ def test_migliori_marks_kids(services):
     assert all(isinstance(i["bambini"], bool) for i in best)
     kids = {i["id"] for i in best if i["bambini"]}
     assert kids and kids <= {"movie-1004", "movie-1010", "tv-2007"}
+
+
+def test_request_and_status_for_external_title(services):
+    """Un titolo aperto dalla ricerca libera o da un attore (fuori catalogo) mostra stato e si puo' richiedere."""
+    st = services.get("/api/richieste/movie-1201")
+    assert st.status_code == 200 and st.json()["stato"] == "assente"
+    r = services.post("/api/richieste", json={"id": "movie-1201"})
+    assert r.status_code == 200 and r.json() == {"stato": "richiesto", "servizio": "Radarr"}
+    assert any(m["tmdbId"] == 1201 for m in mock_arr.radarr.state.movies)
+
+
+def test_admin_pin_change_revokes_other_sessions_and_permissions(services, tmp_path):
+    h1 = _login(services, "2468")
+    h2 = {"X-Admin-Token": services.post("/api/admin/accesso", json={"pin": "2468"}).json()["token"]}
+    assert services.put("/api/admin/pin", headers=h1, json={"attuale": "2468", "nuovo": "1357"}).status_code == 200
+    assert services.get("/api/admin", headers=h1).json()["sbloccato"] is True
+    assert services.get("/api/admin", headers=h2).json()["sbloccato"] is False
+    mode = (tmp_path / "impostazioni.json").stat().st_mode & 0o777
+    assert mode == 0o600
+
+
+def test_scheda_sanitizes_dangerous_urls(services):
+    bad = {"title": "Film test", "watch_link": "javascript:alert(1)", "tmdb_url": "javascript:evil()",
+           "poster": "https://img.example/p.jpg", "backdrop": "data:text/html,x",
+           "voti": {"imdb": {"voto": 8.0, "voti": 100, "url": "javascript:x"}}}
+    g = services.put("/api/gusti/movie-9991", json={"mi_piace": True, "scheda": bad}).json()["gusto"]
+    assert g["watch_link"] is None and g["tmdb_url"] is None and g["backdrop"] is None
+    assert g["poster"] == "https://img.example/p.jpg"
+    assert g["voti"]["imdb"]["url"] is None
+    w = services.put("/api/liste/watchlist/movie-9992", json={"scheda": bad}).json()["voce"]
+    assert w["watch_link"] is None and w["tmdb_url"] is None
+
+
+def test_http_errors_do_not_leak_api_keys(tmp_path):
+    from app.catalog import TMDBError
+    from app.rotten import OmdbError, RottenTomatoes
+
+    secret = "segreto_super_privato_12345"
+    s = Settings()
+    s.tmdb_api_key = secret
+    s.data_dir = str(tmp_path)
+    cat = Catalog(s)
+    cat._client = lambda: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(403, request=req)), base_url="https://api.tmdb.test",
+        params={"api_key": secret},
+    )
+    with pytest.raises(TMDBError) as exc:
+        asyncio.run(cat.set_key(secret))
+    assert secret not in str(exc.value)
+
+    rt = RottenTomatoes(str(tmp_path), api_key=secret, url="https://omdb.test/")
+    rt._client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(500, request=req)))
+    with pytest.raises(OmdbError) as exc2:
+        asyncio.run(rt.verify(secret))
+    assert secret not in str(exc2.value)
+
+
+def test_youtube_extract_data_variants():
+    from app.youtube import _extract_data
+
+    html1 = "<script>window['ytInitialData'] = {\"a\": 1}; console.log(1);</script>"
+    html2 = '<script>window["ytInitialData"] = {"b": [1, 2]};</script>'
+    assert _extract_data(html1) == {"a": 1}
+    assert _extract_data(html2) == {"b": [1, 2]}
+    assert _extract_data("<html>nessun dato</html>") is None
+

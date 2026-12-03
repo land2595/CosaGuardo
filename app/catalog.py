@@ -14,9 +14,11 @@ from urllib.parse import quote
 
 import httpx
 
+from .arr import describe_network_error
 from .config import PLATFORMS, Settings
 from .imdb import ImdbRatings
 from .rotten import RottenTomatoes
+from .util import atomic_write_json, cache_put
 from .youtube import YouTube
 
 log = logging.getLogger("catalog")
@@ -139,9 +141,11 @@ class Catalog:
             self.s.tmdb_api_key = old
             raise TMDBError(f"Verifica della chiave non riuscita: {e}") from e
         os.makedirs(self.s.data_dir, exist_ok=True)
-        with open(self._key_file, "w", encoding="utf-8") as f:
+        tmp = self._key_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(self.s.tmdb_api_key)
-        os.chmod(self._key_file, 0o600)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self._key_file)
         self.error = None
 
     # ------------------------------------------------------------------ HTTP
@@ -164,18 +168,32 @@ class Catalog:
                     r = await client.get(path, params=params)
                 except httpx.HTTPError as e:
                     if attempt == 3:
-                        raise TMDBError(f"Errore di rete verso TMDB: {e}") from e
+                        raise TMDBError(f"Errore di rete verso TMDB: {describe_network_error(e)}") from e
                     await asyncio.sleep(2**attempt)
                     continue
                 if r.status_code == 429:
-                    await asyncio.sleep(float(r.headers.get("Retry-After", 2)))
+                    try:
+                        delay = min(max(float(r.headers.get("Retry-After", 2)), 0.5), 30.0)
+                    except ValueError:
+                        delay = 2.0
+                    await asyncio.sleep(delay)
                     continue
                 if r.status_code == 401:
                     raise TMDBError("Chiave TMDB non valida: controlla di averla copiata per intero.")
                 if r.status_code == 404:
                     return {}
-                r.raise_for_status()
-                return r.json()
+                if r.status_code >= 500:
+                    if attempt == 3:
+                        raise TMDBError(f"TMDB ha risposto con un errore ({r.status_code}).")
+                    await asyncio.sleep(2**attempt)
+                    continue
+                if r.status_code >= 400:
+                    # Non usare raise_for_status(): l'URL puo' contenere api_key
+                    raise TMDBError(f"TMDB ha risposto con un errore ({r.status_code}).")
+                try:
+                    return r.json()
+                except ValueError as e:
+                    raise TMDBError("Risposta di TMDB non leggibile.") from e
         raise TMDBError(f"TMDB non risponde: {path}")
 
     # ------------------------------------------------------------ piattaforme
@@ -248,7 +266,7 @@ class Catalog:
                 # Trama non tradotta: ripiego sull'inglese
                 en = await self._get(client, f"/{kind}/{tmdb_id}", language="en-US")
                 d["overview"] = en.get("overview", "")
-            self._details[key] = d
+            cache_put(self._details, key, d, limit=2000)
         return self._details[key]
 
     # ------------------------------------------------------------------ items
@@ -349,6 +367,7 @@ class Catalog:
             self.error = str(e) if isinstance(e, TMDBError) else f"Aggiornamento non riuscito: {e}"
             log.exception("Aggiornamento non riuscito")
         finally:
+            self._details = {}
             self.refreshing = False
 
     async def _collect(self, client) -> dict:
@@ -427,7 +446,7 @@ class Catalog:
         if not items:
             return
         imdb = await self.imdb.lookup({it["imdb_id"] for it in items})
-        wanted = list(dict.fromkeys((it["imdb_id"], int(it["year"] or 0)) for it in items))
+        wanted = list(dict.fromkeys((it["imdb_id"], _year_int(it.get("year"))) for it in items))
         tomatoes = await self.rt.lookup(wanted) if self.rt.configured else {
             i: v for i, _ in wanted if (v := self.rt.cached(i)) is not None}
         for it in items:
@@ -709,13 +728,6 @@ class Catalog:
         out.sort(key=lambda x: x["popularity"], reverse=True)
         return out[:120]
 
-    @staticmethod
-    def _season_start(d: dict) -> str | None:
-        """Data di inizio della stagione andata in onda per ultima (o della serie)."""
-        season = (d.get("last_episode_to_air") or {}).get("season_number")
-        start = next((s.get("air_date") for s in d.get("seasons", []) if s.get("season_number") == season), None)
-        return start or d.get("first_air_date")
-
     async def tv_info(self, tmdb_id: int) -> dict:
         """Stagioni, stato della serie (in corso, terminata...) e prossima uscita. Cache di 30 minuti."""
         cached = self._tv_info.get(tmdb_id)
@@ -750,7 +762,7 @@ class Catalog:
                        "episodio": last.get("episode_number")} if last else None,
             "stagioni": seasons,
         }
-        self._tv_info[tmdb_id] = (time.monotonic(), info)
+        cache_put(self._tv_info, tmdb_id, (time.monotonic(), info), limit=500)
         return info
 
     async def tv_seasons(self, tmdb_id: int) -> list[dict]:
@@ -799,7 +811,7 @@ class Catalog:
             found = await self.youtube.trailer_ita(titles, kind, year)
         if not found and best:
             found = {"key": best["key"], "name": best.get("name"), "lingua": best.get("iso_639_1")}
-        self._trailers[key] = (time.monotonic(), found)
+        cache_put(self._trailers, key, (time.monotonic(), found), limit=1000)
         return found
 
     async def tvdb_id(self, tmdb_id: int) -> int | None:
@@ -832,7 +844,7 @@ class Catalog:
             c.pop("ordine")
         out = {"generi": [g["name"] for g in d.get("genres", []) if g.get("name")], "cast": cast[:CAST_SIZE]}
         if d:
-            self._schede[key] = (time.monotonic(), out)
+            cache_put(self._schede, key, (time.monotonic(), out), limit=500)
         return out
 
     async def persona(self, person_id: int) -> dict | None:
@@ -890,17 +902,22 @@ class Catalog:
             "imdb_id": d.get("imdb_id"),
             "titoli": items,
         }
-        self._persone[person_id] = (time.monotonic(), out)
+        cache_put(self._persone, person_id, (time.monotonic(), out), limit=500)
         return out
 
     # ------------------------------------------------- titoli di qualsiasi anno
 
-    async def item_for(self, kind: str, tmdb_id: int) -> dict | None:
+    async def item_for(self, kind: str, tmdb_id: int, client: httpx.AsyncClient | None = None) -> dict | None:
         """Scheda di un titolo qualsiasi (anche vecchio o non in streaming), per i suggerimenti."""
-        async with self._client() as client:
+        if client is not None:
             if not self._provider_map:
                 await self._load_providers(client)
             d = await self._details_for(client, kind, tmdb_id)
+        else:
+            async with self._client() as c:
+                if not self._provider_map:
+                    await self._load_providers(c)
+                d = await self._details_for(c, kind, tmdb_id)
         if not d or not d.get("id"):
             return None
         platforms, link = self._platforms_of(d)
@@ -915,20 +932,27 @@ class Catalog:
                      "seasons": d.get("number_of_seasons")}
         return self._base_item(d, kind, platforms, link) | extra
 
-    async def search(self, kind: str, title: str, year: int | None = None) -> int | None:
+    async def search(self, kind: str, title: str, year: int | None = None,
+                     client: httpx.AsyncClient | None = None) -> int | None:
         """Id TMDB del titolo piu' rilevante con quel nome (e anno, se noto)."""
         if not title:
             return None
         year_key = "year" if kind == "movie" else "first_air_date_year"
-        async with self._client() as client:
+
+        async def _run(c: httpx.AsyncClient) -> int | None:
             for params in ({year_key: year} if year else None, {}):
                 if params is None:
                     continue
-                res = await self._get(client, f"/search/{kind}", query=title, include_adult="false", **params)
+                res = await self._get(c, f"/search/{kind}", query=title, include_adult="false", **params)
                 results = res.get("results") or []
                 if results:
                     return results[0]["id"]
-        return None
+            return None
+
+        if client is not None:
+            return await _run(client)
+        async with self._client() as c:
+            return await _run(c)
 
     async def search_any(self, query: str) -> dict:
         """Ricerca libera su TMDB: film e serie di qualsiasi anno, piu' attori e registi."""
@@ -964,10 +988,14 @@ class Catalog:
             })
         return {"titoli": titoli, "persone": persone[:8]}
 
-    async def recommendations(self, kind: str, tmdb_id: int) -> list[tuple[str, int]]:
+    async def recommendations(self, kind: str, tmdb_id: int,
+                              client: httpx.AsyncClient | None = None) -> list[tuple[str, int]]:
         """Titoli consigliati da TMDB per un titolo: [(tipo, id), ...]."""
-        async with self._client() as client:
+        if client is not None:
             res = await self._get(client, f"/{kind}/{tmdb_id}/recommendations")
+        else:
+            async with self._client() as c:
+                res = await self._get(c, f"/{kind}/{tmdb_id}/recommendations")
         return [(kind, r["id"]) for r in res.get("results", []) if r.get("id")]
 
     def find_item(self, item_id: str) -> dict | None:
@@ -981,11 +1009,7 @@ class Catalog:
 
     def _save(self) -> None:
         try:
-            os.makedirs(self.s.data_dir, exist_ok=True)
-            tmp = self._cache_file + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self._cache_file)
+            atomic_write_json(self._cache_file, self.data)
         except OSError as e:
             log.warning("Impossibile salvare la cache: %s", e)
 
@@ -1003,6 +1027,13 @@ class Catalog:
             return True
         age = datetime.now(timezone.utc) - datetime.fromisoformat(ts)
         return age > timedelta(minutes=self.s.refresh_minutes)
+
+
+def _year_int(val) -> int:
+    try:
+        return int(val or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def combined_ratings(it: dict, imdb: tuple[float, int] | None, rt: int | None) -> dict | None:
