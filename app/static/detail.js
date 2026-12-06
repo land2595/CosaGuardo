@@ -309,8 +309,8 @@ async function toggleLista(lista) {
     if ($("#detail").dataset.id !== id) return;
     renderListButtons(i);
     requestMsg(lista === "watchlist"
-      ? (on ? "Aggiunto alla watchlist: lo trovi in “Le mie liste”." : "Tolto dalla watchlist.")
-      : (on ? "Non lo vedrai più nelle sezioni e nei suggerimenti. Lo ritrovi in “Le mie liste” → Ignorati." : "Ripristinato."));
+      ? (on ? "Aggiunto alla watchlist: lo trovi in “La mia lista”." : "Tolto dalla watchlist.")
+      : (on ? "Non lo vedrai più nelle sezioni e nei suggerimenti. Lo ritrovi in “La mia lista” → Ignorati." : "Ripristinato."));
   } catch (err) {
     requestMsg(err.message, true);
   }

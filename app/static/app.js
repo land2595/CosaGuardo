@@ -70,13 +70,22 @@ function periodTitle() {
 
 // ------------------------------------------------------------ filtri e ordinamento
 
+function dedupeById(items) {
+  const seen = new Set();
+  const out = [];
+  for (const i of items) {
+    if (!seen.has(i.id)) { seen.add(i.id); out.push(i); }
+  }
+  return out;
+}
+
 function sourceItems(view) {
   if (view === "watchlist") return [...state.liste.watchlist.values()];
+  if (view === "novita") return dedupeById([...(state.data?.novita || []), ...(state.data?.tendenze || [])]);
   return state.data?.[view] || [];
 }
 
-function filtered(view = state.view, skip = "") {
-  const items = sourceItems(view);
+function filterList(items, view, skip = "") {
   const q = state.q.toLowerCase();
   const applySeen = state.hideSeen && skip !== "seen" && view !== "preferiti";
   return items.filter((i) =>
@@ -89,6 +98,10 @@ function filtered(view = state.view, skip = "") {
     (!applySeen || !isWatched(i.id)) &&
     (!q || (i.title || "").toLowerCase().includes(q) || (i.original_title || "").toLowerCase().includes(q))
   );
+}
+
+function filtered(view = state.view, skip = "") {
+  return filterList(sourceItems(view), view, skip);
 }
 
 function itemScore(i) {
@@ -128,19 +141,19 @@ function calHtml(iso) {
   return `<span class="cal"><b>${d.getDate()}</b>${esc(d.toLocaleDateString("it-IT", { month: "short" }).replace(".", ""))}</span>`;
 }
 
-function cardHtml(i, n = 0, { showRank = true } = {}) {
-  const fresh = state.view === "novita" && daysAgo(i.date) <= 2;
-  const upcoming = state.view === "prossimamente";
+function cardHtml(i, n = 0, { showRank = true, mode = state.view } = {}) {
+  const fresh = mode === "novita" && daysAgo(i.date) <= 2;
+  const upcoming = mode === "prossimamente";
   const pill = fresh ? "Novità" : upcoming ? "In arrivo" : i.type === "movie" ? "Film" : "Serie TV";
   const poster = i.poster
     ? `<img class="p" src="${esc(i.poster)}" alt="" loading="lazy" onload="this.classList.add('ok')" onerror="this.classList.add('ok')">`
     : `<div class="noimg">${esc(i.title)}</div>`;
   const genre = i.genres?.[0] ? ` · ${esc(i.genres[0])}` : "";
-  const forYou = state.view === "per_te";
-  const meta = state.view === "novita" ? `<b>${esc(relDate(i.date))}</b>${genre}`
+  const forYou = mode === "per_te";
+  const meta = mode === "novita" && i.date && daysAgo(i.date) <= 365 ? `<b>${esc(relDate(i.date))}</b>${genre}`
     : upcoming ? `<b>${esc(untilText(i.date))}</b>${genre}`
     : `${esc(i.year)}${genre}`;
-  const best = state.view === "migliori";
+  const best = mode === "migliori";
   const corner = [
     upcoming && i.date ? calHtml(i.date) : "",
     best ? scoreHtml(i) : "",
@@ -196,7 +209,7 @@ function seenHtml(i) {
   return `<span class="seen ${v.stato === "Completed" ? "done" : ""}" title="${esc(from ? `Da ${from}` : "")}">${esc(SEEN_LABELS[v.stato] || "Visto")}</span>`;
 }
 
-// Voto mostrato in "I migliori": Tomatometer se c'e', altrimenti IMDb (o TMDB)
+// Voto mostrato in "I migliori di sempre": Tomatometer se c'e', altrimenti IMDb (o TMDB)
 function scoreHtml(i) {
   if (i.rt) {
     const fresh = i.rt.voto >= 60;
@@ -206,11 +219,23 @@ function scoreHtml(i) {
   return `<span class="medal" title="Voto ${esc(i.score?.fonte || "TMDB")} su ${(i.votes || 0).toLocaleString("it-IT")} voti"><i>${esc(i.score?.fonte || "★")}</i><b>${i.rating.toFixed(1)}</b></span>`;
 }
 
-function blockHtml(title, items, ranked = false) {
+function blockHtml(title, items, ranked = false, mode = state.view) {
   const n = items.length;
   return `<section class="block">
     <div class="block-head"><h2>${esc(title)}</h2><span class="count">${n} ${n === 1 ? "titolo" : "titoli"}</span></div>
-    <div class="grid ${ranked ? "ranked" : ""}">${items.map((it, idx) => cardHtml(it, idx, { showRank: ranked })).join("")}</div>
+    <div class="grid ${ranked ? "ranked" : ""}">${items.map((it, idx) => cardHtml(it, idx, { showRank: ranked, mode })).join("")}</div>
+  </section>`;
+}
+
+function railHtml(title, items) {
+  const n = items.length;
+  return `<section class="block">
+    <div class="block-head"><h2>${esc(title)}</h2><span class="count">${n} ${n === 1 ? "titolo" : "titoli"}</span></div>
+    <div class="rail-wrap">
+      <button type="button" class="rail-btn prev" data-dir="-1" aria-label="Scorri indietro">‹</button>
+      <div class="rail ranked">${items.map((it, idx) => cardHtml(it, idx, { showRank: true, mode: "tendenze" })).join("")}</div>
+      <button type="button" class="rail-btn next" data-dir="1" aria-label="Scorri avanti">›</button>
+    </div>
   </section>`;
 }
 
@@ -235,12 +260,6 @@ function renderView() {
     renderForYou(items);
     return;
   }
-  if (state.view === "tendenze") {
-    const ranked = state.sort === "default";
-    const title = ranked ? "I più visti questa settimana" : `Di tendenza · ${SORT_LABELS[state.sort]}`;
-    content.innerHTML = items.length ? blockHtml(title, items, ranked) : "";
-    return;
-  }
   if (state.view === "migliori") {
     const note = state.data && !state.data.rotten_tomatoes
       ? `<p class="note">Per ordinare la classifica con i voti di <b>Rotten Tomatoes</b> serve una chiave OMDb gratuita: inseriscila nel menu impostazioni (l'ingranaggio in alto). Intanto la classifica usa i voti IMDb.</p>`
@@ -258,7 +277,7 @@ function renderView() {
     return;
   }
   if (state.sort !== "default") {
-    const heading = state.view === "prossimamente" ? "Prossimamente" : "Ultime uscite";
+    const heading = state.view === "prossimamente" ? "Prossimamente" : "Ultime uscite e tendenze";
     content.innerHTML = items.length ? blockHtml(`${heading} · ${SORT_LABELS[state.sort]}`, items) : "";
     return;
   }
@@ -274,9 +293,15 @@ function renderView() {
     content.innerHTML = [...groups].map(([label, list]) => blockHtml(label, list)).join("");
     return;
   }
+  // Pagina unificata: Di tendenza in Italia (fascia scorrevole) + Ultime uscite per periodo
+  const trending = filterList(state.data?.tendenze || [], "tendenze");
+  const releases = filterList(state.data?.novita || [], "novita");
   const groups = BUCKETS.map((b) => ({ ...b, items: [] }));
-  for (const i of items) (groups.find((g) => daysAgo(i.date) <= g.max) || groups[groups.length - 1]).items.push(i);
-  content.innerHTML = groups.filter((g) => g.items.length).map((g) => blockHtml(g.label, g.items)).join("");
+  for (const i of releases) (groups.find((g) => daysAgo(i.date) <= g.max) || groups[groups.length - 1]).items.push(i);
+  const parts = [];
+  if (trending.length) parts.push(railHtml("Di tendenza in Italia", trending));
+  for (const g of groups) if (g.items.length) parts.push(blockHtml(g.label, g.items, false, "novita"));
+  content.innerHTML = parts.join("");
 }
 
 function platformCounts(view) {
@@ -382,11 +407,18 @@ function skeleton() {
 
 function pickHero() {
   if (state.view === "richieste") return [];
-  const pool = state.view === "novita"
-    ? [...filtered("novita")].filter((i) => daysAgo(i.date) <= 14).sort((a, b) => b.popularity - a.popularity)
-    : state.view === "prossimamente"
-      ? [...filtered("prossimamente")].filter((i) => -daysAgo(i.date) <= 21).sort((a, b) => b.popularity - a.popularity)
-      : filtered(state.view);
+  let pool;
+  if (state.view === "novita") {
+    const fresh = filterList(state.data?.novita || [], "novita")
+      .filter((i) => daysAgo(i.date) <= 14)
+      .sort((a, b) => b.popularity - a.popularity);
+    const trending = filterList(state.data?.tendenze || [], "tendenze");
+    pool = dedupeById([...fresh.slice(0, 3), ...trending, ...fresh]);
+  } else if (state.view === "prossimamente") {
+    pool = [...filtered("prossimamente")].filter((i) => -daysAgo(i.date) <= 21).sort((a, b) => b.popularity - a.popularity);
+  } else {
+    pool = filtered(state.view);
+  }
   return pool.filter((i) => i.backdrop && i.overview).slice(0, 5);
 }
 
@@ -425,12 +457,11 @@ function showHero(n, instant = false) {
     bg.style.backgroundImage = bd ? `url("${bd}")` : "";
     const where = (i.platforms || []).map((p) => platform(p)?.name).filter(Boolean).join(", ");
     $("#hero-eyebrow").textContent = {
-      tendenze: `N° ${i.rank} di tendenza in Italia`,
       prossimamente: `${i.type === "movie" ? "Film" : i.badge} · dal ${fmtLong.format(toDate(i.date))}${where ? ` su ${where}` : ""}`,
       migliori: `${i.rt ? `🍅 ${i.rt.voto}% Rotten Tomatoes` : `${i.score?.fonte || "★"} ${i.rating?.toFixed(1)}`} · ${periodTitle()}`,
       bambini: `${i.type === "movie" ? "Film" : "Serie"} per bambini`,
       per_te: `Suggerito per te · ${i.type === "movie" ? "Film" : "Serie TV"} del ${i.year}`,
-    }[state.view] || `${i.type === "movie" ? "Film" : i.badge} · ${relDate(i.date)}`;
+    }[state.view] || (i.rank ? `N° ${i.rank} di tendenza in Italia` : `${i.type === "movie" ? "Film" : i.badge} · ${relDate(i.date)}`);
     $("#hero-title").textContent = i.title;
     const score = i.voti?.media != null ? `★ ${fmtVote(i.voti.media)}` : i.rating ? `★ ${i.rating}` : "";
     $("#hero-meta").textContent = [i.year, (i.genres || []).slice(0, 3).join(", "), score].filter(Boolean).join("  ·  ");
@@ -884,10 +915,17 @@ function setHash(hash, { replace = false } = {}) {
   } catch { /* ignora ambienti restrittivi */ }
 }
 
+function normalizeView(v) {
+  if (v === "tendenze") return "novita";
+  if (v === "da_non_perdere") return "migliori";
+  return v;
+}
+
 function parseInitialHash() {
   const raw = location.hash.replace(/^#/, "");
   if (!raw) return;
-  const [head, arg] = raw.split("/");
+  const [rawHead, arg] = raw.split("/");
+  const head = normalizeView(rawHead);
   if (VIEWS.includes(head)) {
     state.view = head;
   } else if (head === "richieste") {
@@ -898,7 +936,8 @@ function parseInitialHash() {
 
 function applyHash() {
   const raw = location.hash.replace(/^#/, "");
-  const [head, arg] = raw.split("/");
+  const [rawHead, arg] = raw.split("/");
+  const head = normalizeView(rawHead);
 
   if (head === "titolo" && arg) {
     const m = /^(movie|tv)-(\d+)$/.exec(arg);
@@ -1058,6 +1097,14 @@ content.addEventListener("toggle", (e) => {
 }, true);
 
 content.addEventListener("click", async (e) => {
+  // Frecce scorrimento fascia "Di tendenza in Italia"
+  const railBtn = e.target.closest(".rail-btn[data-dir]");
+  if (railBtn) {
+    const rail = railBtn.closest(".rail-wrap")?.querySelector(".rail");
+    if (rail) rail.scrollBy({ left: Number(railBtn.dataset.dir) * Math.max(rail.clientWidth * 0.8, 300), behavior: "smooth" });
+    return;
+  }
+
   // Ricerca estesa ("Altri titoli")
   const sm = e.target.closest("#search-more");
   if (sm) {

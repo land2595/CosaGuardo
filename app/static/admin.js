@@ -133,7 +133,7 @@ function omdbHtml(o) {
   const pill = !o.configurata ? "Non collegato" : o.errore ? "Errore" : "Collegato";
   const where = o.da_env ? `La chiave arriva da <code>OMDB_API_KEY</code>; se ne inserisci una qui, vale questa.` : "";
   return `<div class="a-sec-head"><h3>Rotten Tomatoes</h3><span class="a-pill ${o.configurata && !o.errore ? "on" : ""}">${pill}</span></div>
-    <p class="a-note">Serve per ordinare “I migliori” con il voto della critica di Rotten Tomatoes. I voti arrivano da OMDb:
+    <p class="a-note">Serve per ordinare “I migliori di sempre” con il voto della critica di Rotten Tomatoes. I voti arrivano da OMDb:
       chiedi una chiave gratuita su <a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">omdbapi.com</a>
       (piano FREE, 1.000 richieste al giorno) e attivala dal link nella mail. ${where}</p>
     ${o.errore ? `<p class="a-note err">OMDb: ${esc(o.errore)}</p>` : ""}
@@ -161,7 +161,7 @@ async function saveOmdb(chiave) {
     const o = await adminFetch("/api/admin/omdb", { method: "PUT", body: JSON.stringify({ chiave }) });
     $("#a-omdb").innerHTML = omdbHtml(o);
     adminMsg("#a-omdb-msg", chiave
-      ? "Chiave salvata. Sto ricalcolando “I migliori” con i voti di Rotten Tomatoes: ci vuole qualche minuto."
+      ? "Chiave salvata. Sto ricalcolando “I migliori di sempre” con i voti di Rotten Tomatoes: ci vuole qualche minuto."
       : "Chiave rimossa.", false);
     if (state.data) state.data.rotten_tomatoes = o.configurata;
     scoresCache.clear();

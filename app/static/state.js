@@ -1,4 +1,4 @@
-export const VIEWS = ["novita", "prossimamente", "migliori", "per_te", "tendenze", "bambini"];
+export const VIEWS = ["per_te", "novita", "migliori", "prossimamente", "bambini"];
 export const LISTE_TABS = ["watchlist", "richieste", "ignorati"];
 
 export function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
@@ -12,11 +12,14 @@ export function localJson(k, fallback) {
   }
 }
 
-const savedView = localGet("view") === "da_non_perdere" ? "migliori" : localGet("view");
+const rawSavedView = localGet("view");
+const savedView = rawSavedView === "da_non_perdere" ? "migliori"
+  : rawSavedView === "tendenze" ? "novita"
+  : rawSavedView;
 const savedSort = localGet("sort");
 
 export const state = {
-  view: VIEWS.includes(savedView) ? savedView : "novita",
+  view: VIEWS.includes(savedView) ? savedView : "per_te",
   tipo: "all",
   categoria: "",
   periodo: localGet("periodo") || "n5",

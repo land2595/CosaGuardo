@@ -1160,3 +1160,26 @@ dialog.person { width: min(980px, calc(100vw - 24px)); }
   .filter-tools { margin-left: 0; width: 100%; }
 }
 
+/* Fascia orizzontale "Di tendenza in Italia" dentro Ultime uscite e tendenze */
+.rail-wrap { position: relative; }
+.rail {
+  display: flex; gap: 22px; overflow-x: auto; scroll-snap-type: x proximity;
+  padding: 6px 4px 16px; scrollbar-width: thin; scrollbar-color: #ffffff30 transparent;
+}
+.rail .card { flex: none; width: 270px; scroll-snap-align: start; }
+.rail-btn {
+  position: absolute; top: 36%; z-index: 4; width: 42px; height: 42px; border-radius: 50%;
+  border: 1px solid #ffffff33; background: #0b0b0edd; color: var(--text); font-size: 22px; line-height: 1;
+  cursor: pointer; display: grid; place-items: center; backdrop-filter: blur(6px);
+  box-shadow: 0 8px 24px #000c; transition: border-color .2s, color .2s, transform .15s;
+}
+.rail-btn:hover { border-color: var(--gold); color: var(--gold); transform: scale(1.06); }
+.rail-btn.prev { left: -14px; }
+.rail-btn.next { right: -14px; }
+@media (max-width: 720px) {
+  .rail { gap: 14px; margin: 0 calc(-1 * var(--gutter)); padding: 6px var(--gutter) 12px; }
+  .rail .card { width: 195px; }
+  .rail-btn { display: none; }
+}
+
+
