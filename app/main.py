@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from .admin import SERVICES, Admin, PinError
 from .arr import ASSENTE, SCONOSCIUTO, ArrError, Radarr, Requests, Sonarr
 from .catalog import CATEGORIES, Catalog, TMDBError
-from .config import settings
+from .config import PLATFORMS, settings
 from .consigli import DEFAULT_MODEL, DEFAULT_OPENAI_URL, MODELS, PROVIDERS, AiError, Consigli
 from .gusti import ID_RE, Gusti, GustiError
 from .liste import LISTE, Liste, ListeError
@@ -109,6 +109,11 @@ def _filter(items: list[dict], tipo: str, piattaforma: list[str] | None, q: str 
     return items
 
 
+def _abbonamenti() -> list[str]:
+    saved = admin.data.get("abbonamenti") or []
+    return [k for k in settings.enabled_platforms if k in saved]
+
+
 @app.get("/api/catalogo")
 def get_catalogo(
     tipo: str = Query("all", pattern="^(all|movie|tv)$"),
@@ -125,6 +130,7 @@ def get_catalogo(
         "serve_chiave": catalog.needs_key,
         "versione": APP_VERSION,
         "piattaforme": d.get("piattaforme", {}),
+        "abbonamenti": _abbonamenti(),
         "categorie": [{"id": k, "nome": v[0]} for k, v in CATEGORIES.items()],
         "rotten_tomatoes": catalog.rt.configured,
         "anni_migliori": settings.best_years,
@@ -946,6 +952,28 @@ async def put_admin_visti(body: FontiVisti, _: str = Depends(require_admin)):
     admin.set_value("visti_fonti", [s for s in VISTI_SOURCES if s in body.fonti])
     titoli = await _visti()
     return await get_admin_visti(_) | {"titoli": len(titoli)}
+
+
+class AbbonamentiImpostazioni(BaseModel):
+    abbonamenti: list[str]
+
+
+@app.get("/api/admin/abbonamenti")
+def get_admin_abbonamenti(_: str = Depends(require_admin)):
+    return {
+        "abbonamenti": _abbonamenti(),
+        "piattaforme": [
+            {"id": k, "nome": PLATFORMS[k]["name"], "colore": PLATFORMS[k]["color"]}
+            for k in settings.enabled_platforms
+        ],
+    }
+
+
+@app.put("/api/admin/abbonamenti")
+def put_admin_abbonamenti(body: AbbonamentiImpostazioni, _: str = Depends(require_admin)):
+    clean = [k for k in settings.enabled_platforms if k in body.abbonamenti]
+    admin.set_value("abbonamenti", clean)
+    return get_admin_abbonamenti(_)
 
 
 def apply_yamtrack_settings() -> None:

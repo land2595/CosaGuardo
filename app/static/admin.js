@@ -422,6 +422,35 @@ async function restoreBackup(file) {
   }
 }
 
+// ------------------------------------------------ I tuoi abbonamenti streaming
+
+function abbonamentiHtml(a) {
+  const chosen = new Set(a.abbonamenti || []);
+  const rows = (a.piattaforme || []).map((p) => {
+    const on = chosen.has(p.id);
+    return `<button type="button" class="a-tag${on ? " on" : ""}" data-sub="${esc(p.id)}" aria-pressed="${on}">
+      <i aria-hidden="true">✓</i>${esc(p.nome)}</button>`;
+  }).join("");
+  const count = chosen.size;
+  return `<div class="a-sec-head"><h3>I tuoi abbonamenti streaming</h3><span class="a-pill ${count ? "on" : ""}">${
+    count ? plural(count, "attivo", "attivi") : "Nessuno"}</span></div>
+    <p class="a-note">Indica i servizi streaming inclusi nei tuoi abbonamenti: prima di inviare un titolo a Radarr o Sonarr,
+      CosaGuardo ti avviserà se è già disponibile su uno di questi (così confermi solo se lo vuoi in 4K o in libreria locale).</p>
+    <div class="a-tags" id="a-abbonamenti-tags">${rows}</div>
+    <p class="a-msg" id="a-abbonamenti-msg" role="status"></p>`;
+}
+
+async function loadAbbonamenti() {
+  try {
+    admin.abbonamenti = await adminFetch("/api/admin/abbonamenti");
+    state.abbonamenti = new Set(admin.abbonamenti.abbonamenti || []);
+    $("#a-abbonamenti").innerHTML = abbonamentiHtml(admin.abbonamenti);
+  } catch (err) {
+    if (err.status === 401) { setAdminToken(null); return showLock(true); }
+    $("#a-abbonamenti").innerHTML = `<p class="a-note err">${esc(err.message)}</p>`;
+  }
+}
+
 // --------------------------------------------------------------- pannello
 
 async function showPanel() {
@@ -429,6 +458,7 @@ async function showPanel() {
   $("#a-panel").hidden = false;
   $("#a-services").innerHTML = `<p class="a-note">Leggo le impostazioni di Sonarr e Radarr…</p>`;
   adminMsg("#a-save-msg", "");
+  loadAbbonamenti();
   loadOmdb();
   loadAi();
   loadYamtrack();
@@ -503,6 +533,24 @@ export function initAdmin(cb) {
     if (tab && tab.dataset.p !== admin.aiTab) {
       admin.aiTab = tab.dataset.p;
       renderAi();
+    }
+  });
+
+  $("#a-abbonamenti").addEventListener("click", async (e) => {
+    const b = e.target.closest(".a-tag[data-sub]");
+    if (!b || !admin.abbonamenti) return;
+    const set = new Set(admin.abbonamenti.abbonamenti || []);
+    set.has(b.dataset.sub) ? set.delete(b.dataset.sub) : set.add(b.dataset.sub);
+    try {
+      const r = await adminFetch("/api/admin/abbonamenti", { method: "PUT", body: JSON.stringify({ abbonamenti: [...set] }) });
+      admin.abbonamenti = r;
+      state.abbonamenti = new Set(r.abbonamenti || []);
+      $("#a-abbonamenti").innerHTML = abbonamentiHtml(r);
+      const names = (r.piattaforme || []).filter((p) => state.abbonamenti.has(p.id)).map((p) => p.nome);
+      adminMsg("#a-abbonamenti-msg", names.length ? `Salvato: ${names.join(", ")}.` : "Salvato: nessun abbonamento selezionato.", false);
+    } catch (err) {
+      if (err.status === 401) { setAdminToken(null); return showLock(true); }
+      adminMsg("#a-abbonamenti-msg", err.message, true);
     }
   });
 

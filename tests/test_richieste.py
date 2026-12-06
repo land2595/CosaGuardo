@@ -626,3 +626,23 @@ def test_index_serves_manifest_and_es_module(services):
     assert m.status_code == 200 and m.json()["name"] == "CosaGuardo"
 
 
+def test_admin_abbonamenti(services):
+    assert services.get("/api/admin/abbonamenti").status_code == 401
+    assert services.put("/api/admin/abbonamenti", json={"abbonamenti": ["netflix"]}).status_code == 401
+    assert services.get("/api/catalogo").json()["abbonamenti"] == []
+
+    h = _login(services, "2468")
+    init = services.get("/api/admin/abbonamenti", headers=h)
+    assert init.status_code == 200
+    assert init.json()["abbonamenti"] == []
+    assert any(p["id"] == "netflix" for p in init.json()["piattaforme"])
+    assert any(p["id"] == "hbomax" for p in init.json()["piattaforme"])
+
+    # Salva abbonamenti validi e ignora id inesistenti
+    upd = services.put("/api/admin/abbonamenti", headers=h, json={"abbonamenti": ["hbomax", "netflix", "finto"]})
+    assert upd.status_code == 200
+    assert upd.json()["abbonamenti"] == ["netflix", "hbomax"]
+    assert services.get("/api/catalogo").json()["abbonamenti"] == ["netflix", "hbomax"]
+
+
+

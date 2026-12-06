@@ -14,6 +14,7 @@ import {
   fmtVote,
   initials,
   personTileHtml,
+  platform,
   plural,
   progressHtml,
   safeUrl,
@@ -272,6 +273,49 @@ export async function sendRequest(stagioni) {
   }
 }
 
+let pendingRequestAction = null;
+
+function hideWarn() {
+  pendingRequestAction = null;
+  $("#d-warn").hidden = true;
+}
+
+function ownedPlatformNames(i) {
+  return (i?.platforms || [])
+    .filter((p) => state.abbonamenti.has(p))
+    .map((p) => platform(p)?.name || p);
+}
+
+export function requestOrWarn(i) {
+  if (!i) return;
+  const proceed = () => {
+    if (i.type === "tv") openSeasons();
+    else sendRequest();
+  };
+  const owned = ownedPlatformNames(i);
+  if (!owned.length) {
+    hideWarn();
+    proceed();
+    return;
+  }
+  const where = owned.length > 1
+    ? `${owned.slice(0, -1).join(", ")} e ${owned[owned.length - 1]}`
+    : owned[0];
+  const what = i.type === "movie" ? "Questo film è" : "Questa serie è";
+  const pronoun = i.type === "movie" ? "scaricarlo" : "scaricarla";
+  const want = i.type === "movie" ? "lo vuoi" : "la vuoi";
+  const svc = i.type === "movie" ? "Radarr" : "Sonarr";
+  $("#d-warn-text").innerHTML =
+    `${what} già disponibile su <b>${esc(where)}</b>, che risulta incluso nel tuo pacchetto streaming. ` +
+    `Sei sicuro di voler ${pronoun} su ${svc}? Conferma solo se ${want} comunque in 4K o in libreria locale.`;
+  $("#d-warn-ok").textContent = i.type === "tv" ? "Conferma e scegli stagioni" : "Conferma e scarica comunque";
+  $("#d-seasons").hidden = true;
+  pendingRequestAction = proceed;
+  const box = $("#d-warn");
+  box.hidden = false;
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
 // --------------------------------------------------- watchlist e ignorati
 
 export async function setLista(lista, i, on) {
@@ -484,6 +528,7 @@ export function openDetail(id, { skipRequestState = false, fromHash = false } = 
   $("#d-play").hidden = true;
   $("#d-trailer").hidden = true;
   $("#d-seasons").hidden = true;
+  hideWarn();
   state.seasons = null;
   loadTrailer(i).then((t) => {
     if (!t || dlg.dataset.id !== id) return;
@@ -711,11 +756,17 @@ export function initDetail(cb) {
     hooks.onModalClose();
   });
   $("#d-request").addEventListener("click", () => {
-    const i = findItem($("#detail").dataset.id);
-    if (i?.type === "tv") openSeasons();
-    else sendRequest();
+    requestOrWarn(findItem($("#detail").dataset.id));
   });
-  $("#d-more").addEventListener("click", openSeasons);
+  $("#d-more").addEventListener("click", () => {
+    requestOrWarn(findItem($("#detail").dataset.id));
+  });
+  $("#d-warn-ok").addEventListener("click", () => {
+    const fn = pendingRequestAction;
+    hideWarn();
+    if (fn) fn();
+  });
+  $("#d-warn-cancel").addEventListener("click", hideWarn);
   $("#d-cast-row").addEventListener("click", (e) => {
     const a = e.target.closest(".actor[data-person]");
     if (a) openPerson(Number(a.dataset.person));

@@ -1,5 +1,5 @@
 import { initAdmin } from "./admin.js";
-import { initDetail, openDetail, openPerson, openSeasons, openTitle, sendRequest, setLista } from "./detail.js";
+import { initDetail, openDetail, openPerson, openTitle, requestOrWarn, setLista } from "./detail.js";
 import {
   $,
   LISTE_TABS,
@@ -496,6 +496,7 @@ async function load() {
   const r = await fetch("/api/catalogo");
   if (!r.ok) throw new Error();
   state.data = await r.json();
+  state.abbonamenti = new Set(state.data.abbonamenti || []);
   attachPersonal();
   document.body.classList.toggle("needs-key", !!state.data.serve_chiave);
   $("#setup").hidden = !state.data.serve_chiave;
@@ -1179,13 +1180,10 @@ content.addEventListener("click", async (e) => {
         await setLista(act === "togli" ? "watchlist" : "ignorati", findItem(id), false);
       } else if (act === "richiedi") {
         const i = findItem(id);
-        if (i?.type === "tv") {
-          openDetail(id);
-          openSeasons();
-        } else {
-          openDetail(id, { skipRequestState: true });
-          sendRequest();
-        }
+        if (!i) return;
+        const subscribed = (i.platforms || []).some((p) => state.abbonamenti.has(p));
+        openDetail(id, { skipRequestState: i.type !== "tv" && !subscribed });
+        requestOrWarn(i);
       }
     } catch (err) {
       actBtn.disabled = false;

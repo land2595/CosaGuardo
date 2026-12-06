@@ -28,6 +28,7 @@ export const state = {
   sort: ["default", "rating", "date", "title"].includes(savedSort) ? savedSort : "default",
   q: "",
   platforms: new Set(localJson("platforms", [])),
+  abbonamenti: new Set(),
   data: null,
   hero: { items: [], index: 0, timer: null, fadeTimer: null },
   servizi: { radarr: false, sonarr: false, plex: false, yamtrack: false, ai: false, visti: false },

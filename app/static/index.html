@@ -156,6 +156,14 @@
           <button class="btn-request watch" id="d-watch" type="button"></button>
           <button class="btn-request ignore" id="d-ignore" type="button"></button>
         </div>
+        <div class="d-warn" id="d-warn" role="alertdialog" aria-labelledby="d-warn-title" hidden>
+          <p class="d-warn-title" id="d-warn-title">⚠️ Già incluso nel tuo abbonamento</p>
+          <p class="d-warn-text" id="d-warn-text"></p>
+          <div class="d-warn-actions">
+            <button type="button" class="btn-gold" id="d-warn-ok">Conferma e scarica comunque</button>
+            <button type="button" class="season-cancel" id="d-warn-cancel">Annulla</button>
+          </div>
+        </div>
         <div class="seasons-panel" id="d-seasons" hidden>
           <div class="seasons-head">
             <span class="ticket-label">Quali stagioni vuoi?</span>
@@ -225,6 +233,7 @@
         <button class="btn-gold" id="a-save" type="button">Salva impostazioni</button>
         <p class="a-msg" id="a-save-msg" role="status"></p>
       </div>
+      <section class="a-section" id="a-abbonamenti"></section>
       <section class="a-section" id="a-omdb"></section>
       <section class="a-section" id="a-ai"></section>
       <section class="a-section" id="a-yamtrack"></section>

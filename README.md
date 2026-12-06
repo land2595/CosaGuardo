@@ -267,6 +267,7 @@ Per i titoli **in arrivo** TMDB non sa ancora su quale piattaforma usciranno. Co
 | `GET /api/visti` | I titoli già visti (da Yamtrack e/o Plex), con stato, voto e fonte. |
 | `GET` / `PUT /api/admin/ai`, `POST /api/admin/ai/modelli` | Servizio, chiave e modello dell'AI; elenco dei modelli di un servizio compatibile OpenAI (serve il token). |
 | `GET` / `PUT /api/admin/yamtrack`, `GET` / `PUT /api/admin/visti` | Collegamento a Yamtrack e fonti dei titoli già visti (serve il token). |
+| `GET` / `PUT /api/admin/abbonamenti` | Piattaforme streaming incluse nei tuoi abbonamenti: mostra un avviso di conferma prima di richiedere un titolo già incluso a Radarr/Sonarr (serve il token). |
 | `GET` / `POST /api/admin/backup` | Esporta e ripristina i dati personali (giudizi, liste, profilo AI, richieste) in JSON (serve il token; esclude PIN, chiavi e password). |
 | `POST /api/chiave` | Imposta la chiave TMDB (solo se non è ancora configurata). |
 | `GET /health` | Controllo di salute per Docker. |
