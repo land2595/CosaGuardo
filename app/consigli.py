@@ -60,7 +60,7 @@ SCHEMA = {
                     "titolo_originale": {"type": "string"},
                     "anno": {"type": "integer", "description": "Anno di uscita (per le serie, del debutto)"},
                     "tipo": {"type": "string", "enum": ["film", "serie"]},
-                    "motivo": {"type": "string", "description": "Perche' piacera', in italiano, una frase breve"},
+                    "motivo": {"type": "string", "description": "Perche' piacera', in italiano, una frase breve (max 15 parole)"},
                 },
                 "required": ["titolo", "titolo_originale", "anno", "tipo", "motivo"],
                 "additionalProperties": False,
@@ -99,6 +99,10 @@ NOTE_SYSTEM = (
 
 class AiError(RuntimeError):
     pass
+
+
+class TruncatedAiError(AiError):
+    """Risposta interrotta per lunghezza prima di produrre risultati utilizzabili."""
 
 
 def _now() -> str:
@@ -259,7 +263,7 @@ def clean_profile(text: str, gusti: list[dict]) -> str:
 
 
 def _salvage(text: str, key: str) -> dict | None:
-    """Da una risposta JSON interrotta a meta' recupera i titoli completi (e la memoria, se c'e')."""
+    """Da una risposta JSON interrotta a meta' recupera gli elementi completi (e la memoria, se c'e')."""
     m = re.search(rf'"{re.escape(key)}"\s*:\s*\[', text or "")
     if not m:
         return None
@@ -271,7 +275,7 @@ def _salvage(text: str, key: str) -> dict | None:
             obj, pos = dec.raw_decode(text, pos)
         except ValueError:
             break
-        if isinstance(obj, dict):
+        if isinstance(obj, (dict, str)):
             items.append(obj)
     if not items:
         return None
@@ -295,13 +299,19 @@ def _json_from_text(text: str, key: str = "suggerimenti", partial: bool = False)
         found = _salvage(text, key)
         if found:
             return found
-        raise AiError("Risposta troppo lunga, interrotta: riprova.")
+        raise TruncatedAiError("Risposta troppo lunga, interrotta: riprova.")
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
+        found = _salvage(text, key)
+        if found:
+            return found
         raise AiError("Risposta del modello non leggibile.")
     try:
         obj = json.loads(text[start:end + 1])
     except ValueError as e:
+        found = _salvage(text, key)
+        if found:
+            return found
         raise AiError("Risposta del modello non leggibile.") from e
     if not isinstance(obj, dict) or not isinstance(obj.get(key), list):
         raise AiError("Risposta del modello non leggibile.")
@@ -402,17 +412,17 @@ class Consigli:
         except anthropic.AnthropicError as e:
             raise self._error(e) from e
 
-    async def ask(self, prompt: str) -> dict:
+    async def ask(self, prompt: str, effort: str = "medium") -> dict:
         """Chiede i suggerimenti al modello scelto: {"suggerimenti": [...], "profilo": "..."}."""
-        example = ('{"suggerimenti": [{"titolo": "...", "titolo_originale": "...", "anno": 1999, '
-                   '"tipo": "film" o "serie", "motivo": "..."}], "profilo": "Ama: ...\\nNon ama: ..."}')
+        example = ('{"profilo": "Ama: ...\\nNon ama: ...", "suggerimenti": [{"titolo": "...", '
+                   '"titolo_originale": "...", "anno": 1999, "tipo": "film" o "serie", "motivo": "..."}]}')
         return await self._complete(SYSTEM, prompt, SCHEMA, "suggerimenti", example, max_tokens=MAX_TOKENS,
-                                    effort="medium")
+                                    effort=effort)
 
     async def note(self, item: dict, gusto: dict | None) -> list[str]:
         """Qualche nota brevissima (max 20 parole) sul perche' un titolo e' piaciuto: una sola richiesta."""
         raw = (await self._complete(NOTE_SYSTEM, build_note_prompt(item, gusto), NOTE_SCHEMA, "note",
-                                    '{"note": ["...", "...", "..."]}', max_tokens=1500, effort="low"))["note"]
+                                    '{"note": ["...", "...", "..."]}', max_tokens=2000, effort="low"))["note"]
         out = [short(n) for n in raw if isinstance(n, str) and n.strip()]
         out = list(dict.fromkeys(n for n in out if n))[:NOTE_HOW_MANY]
         if not out:
@@ -561,27 +571,35 @@ class Consigli:
                           max_tokens: int = MAX_TOKENS) -> dict:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         structured = {"type": "json_schema", "json_schema": {"name": key, "strict": True, "schema": schema}}
-        payload: dict = {"model": self.model, "messages": messages, "response_format": structured}
-        if max_tokens <= 16000:
-            payload["max_tokens"] = max_tokens
-        else:
+        payload: dict = {"model": self.model, "messages": messages, "response_format": structured,
+                         "max_tokens": max_tokens}
+        if max_tokens > 16000:
             payload["stream"] = True
         try:
             async with self._http(self.api_key, self.base_url) as client:
-                status, content, finish, err_resp = await self._post_openai(client, payload)
-                if status in (400, 422) and err_resp is not None:
+                status, content, finish, err_resp = 0, "", None, None
+                for _ in range(3):
+                    status, content, finish, err_resp = await self._post_openai(client, payload)
+                    if status not in (400, 422) or err_resp is None:
+                        break
                     low = err_resp.text.lower()
-                    if any(w in low for w in ("response_format", "json_schema", "structured")):
+                    if "response_format" in payload and any(w in low for w in ("response_format", "json_schema", "structured")):
                         # Modello senza risposte con schema: si chiede il JSON nel testo
                         plain = messages[:1] + [{"role": "user", "content": prompt + (
                             "\n\nRispondi solo con un oggetto JSON, senza altro testo, in questa forma: " + example)}]
-                        fallback = {k: v for k, v in payload.items() if k != "response_format"} | {"messages": plain}
-                        status, content, finish, err_resp = await self._post_openai(client, fallback)
+                        payload = {k: v for k, v in payload.items() if k != "response_format"} | {"messages": plain}
+                        continue
+                    if "max_tokens" in payload and any(w in low for w in ("max_tokens", "max_completion_tokens", "too large", "maximum")):
+                        payload = {k: v for k, v in payload.items() if k != "max_tokens"}
+                        continue
+                    break
         except httpx.HTTPError as e:
             raise AiError(f"Servizio AI non raggiungibile: {e}") from e
         if status != 200 and err_resp is not None:
             raise self._http_error(err_resp)
         if not content:
+            if finish == "length":
+                raise TruncatedAiError("Risposta troppo lunga, interrotta: riprova.")
             raise AiError("Il modello non ha risposto a questa richiesta.")
         return _json_from_text(content, key, partial=finish == "length")
 
@@ -630,7 +648,16 @@ class Consigli:
                                       profilo=profilo.text if profilo else "",
                                       storico=profilo.history if profilo else [])
                 self.stage = f"{self.label} sta scegliendo i titoli…"
-                answer = await self.ask(prompt)
+                try:
+                    answer = await self.ask(prompt)
+                except TruncatedAiError:
+                    log.warning("Risposta AI interrotta prima dei titoli: riprovo con una richiesta piu' leggera.")
+                    self.stage = f"{self.label}: risposta troppo lunga, riprovo con meno titoli…"
+                    lighter = build_prompt(gusti.items, visti, platforms, films=50, series=50,
+                                           watchlist=watchlist, ignorati=ignorati,
+                                           profilo=profilo.text if profilo else "",
+                                           storico=profilo.history if profilo else [])
+                    answer = await self.ask(lighter, effort="low")
                 raw = answer if isinstance(answer, list) else answer.get("suggerimenti") or []
                 memory = "" if isinstance(answer, list) else str(answer.get("profilo") or "").strip()
                 # I titoli gia' suggeriti in passato non tornano: si va sempre oltre

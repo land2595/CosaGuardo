@@ -661,7 +661,7 @@ def test_concurrent_gusti_writes(tmp_path):
 def test_suggeriti_reports_stage_and_resets(app_client, monkeypatch):
     seen_stages: list[str | None] = []
 
-    async def fake_ask(self, prompt):
+    async def fake_ask(self, prompt, effort="medium"):
         seen_stages.append(self.stage)
         return {"profilo": "Ama: drama", "suggerimenti": [
             {"titolo": "Il mare d'inverno", "titolo_originale": "Il mare d'inverno", "anno": 1986,
@@ -674,5 +674,62 @@ def test_suggeriti_reports_stage_and_resets(app_client, monkeypatch):
     assert seen_stages and seen_stages[0] and "scegliendo" in seen_stages[0]
     sg = app_client.get("/api/suggeriti").json()
     assert sg["fase"] is None and sg["in_corso"] is False
+
+
+def test_salvage_notes_and_dropped_stream_and_truncation_retry(app_client, monkeypatch, tmp_path):
+    import json
+
+    from app.consigli import TruncatedAiError, _json_from_text
+
+    # 1. Note interrotte: recupera le stringhe gia' arrivate intere
+    cut_notes = '{"note": ["Regia magnetica.", "Colonna sonora indimenticabile.", "Finale ch'
+    assert _json_from_text(cut_notes, key="note", partial=True) == {
+        "note": ["Regia magnetica.", "Colonna sonora indimenticabile."],
+    }
+    # 2. Stream caduto senza finish_reason="length": recupera comunque i titoli completi
+    dropped = '{"profilo": "Ama: sci-fi", "suggerimenti": [{"titolo": "Arrival", "tipo": "film"}, {"tit'
+    assert _json_from_text(dropped, partial=False)["suggerimenti"] == [{"titolo": "Arrival", "tipo": "film"}]
+
+    # 3. OpenAI-compatibile: invia max_tokens e riprova senza se il provider risponde 400
+    seen_bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen_bodies.append(body)
+        if "max_tokens" in body:
+            return httpx.Response(400, json={"error": {"message": "max_tokens is too large for this model"}})
+        return httpx.Response(200, json={"choices": [{
+            "message": {"content": json.dumps({"profilo": "Ok", "suggerimenti": [
+                {"titolo": "Arrival", "titolo_originale": "Arrival", "anno": 2016, "tipo": "film", "motivo": "Ok"}]})},
+            "finish_reason": "stop",
+        }]})
+
+    c = Consigli(str(tmp_path), api_key="k", model="m", provider="openai", base_url="http://local/v1")
+    monkeypatch.setattr(c, "_http", lambda key, base_url: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url=base_url))
+    out = asyncio.run(c.ask("gusti"))
+    assert out["suggerimenti"][0]["titolo"] == "Arrival"
+    assert len(seen_bodies) == 2 and seen_bodies[0]["max_tokens"] == 64000 and "max_tokens" not in seen_bodies[1]
+
+    # 4. Se la prima richiesta viene interrotta prima di produrre titoli, generate() riprova con 50+50 e effort="low"
+    calls = []
+
+    async def fake_ask(self, prompt, effort="medium"):
+        calls.append((effort, prompt))
+        if len(calls) == 1:
+            raise TruncatedAiError("Risposta troppo lunga, interrotta: riprova.")
+        return {"profilo": "Ama: drama", "suggerimenti": [
+            {"titolo": "Il mare d'inverno", "titolo_originale": "Il mare d'inverno", "anno": 1986,
+             "tipo": "film", "motivo": "Intenso."}]}
+
+    monkeypatch.setattr(Consigli, "ask", fake_ask)
+    main.consigli.api_key = "k"
+    app_client.put("/api/gusti/movie-1001", json={"mi_piace": True})
+    asyncio.run(main._generate())
+    assert len(calls) == 2
+    assert calls[0][0] == "medium" and "100 film e 100 serie TV" in calls[0][1]
+    assert calls[1][0] == "low" and "50 film e 50 serie TV" in calls[1][1]
+    assert main.consigli.data["errore"] is None and len(main.consigli.data["titoli"]) == 1
+
 
 
