@@ -81,15 +81,20 @@ function dedupeById(items) {
 
 function sourceItems(view) {
   if (view === "watchlist") return [...state.liste.watchlist.values()];
+  if (view === "preferiti_cuore") {
+    return [...state.gusti.values()]
+      .filter((g) => g.mi_piace)
+      .sort((a, b) => (b.voto ?? -1) - (a.voto ?? -1) || String(b.aggiornato || "").localeCompare(String(a.aggiornato || "")));
+  }
   if (view === "novita") return dedupeById([...(state.data?.novita || []), ...(state.data?.tendenze || [])]);
   return state.data?.[view] || [];
 }
 
 function filterList(items, view, skip = "") {
   const q = state.q.toLowerCase();
-  const applySeen = state.hideSeen && skip !== "seen" && view !== "preferiti";
+  const applySeen = state.hideSeen && skip !== "seen" && view !== "preferiti" && view !== "preferiti_cuore";
   return items.filter((i) =>
-    (view === "watchlist" || !state.liste.ignorati.has(i.id)) &&
+    (view === "watchlist" || view === "preferiti_cuore" || !state.liste.ignorati.has(i.id)) &&
     (state.tipo === "all" || i.type === state.tipo) &&
     (skip === "platforms" || !state.platforms.size || (i.platforms || []).some((p) => state.platforms.has(p))) &&
     (skip === "categoria" || !state.categoria || (i.categorie || []).includes(state.categoria)) &&
@@ -130,7 +135,11 @@ const SORT_LABELS = {
 };
 
 function currentFilterView() {
-  if (state.view === "richieste") return state.lista === "watchlist" ? "watchlist" : null;
+  if (state.view === "richieste") {
+    if (state.lista === "watchlist") return "watchlist";
+    if (state.lista === "preferiti") return "preferiti_cuore";
+    return null;
+  }
   return state.view;
 }
 
@@ -376,7 +385,8 @@ function renderFilterTools() {
 }
 
 function renderFilters() {
-  document.body.classList.toggle("lista-no-filters", state.view === "richieste" && state.lista !== "watchlist");
+  document.body.classList.toggle("lista-no-filters",
+    state.view === "richieste" && state.lista !== "watchlist" && state.lista !== "preferiti");
   renderPeriods();
   renderGenres();
   renderChips();
@@ -607,13 +617,16 @@ function requestCardHtml(r, n) {
   </div></div>`;
 }
 
-// Locandina della watchlist o degli ignorati, con i pulsanti sotto
+// Locandina della watchlist, dei preferiti o degli ignorati, con i pulsanti sotto
 function listTileHtml(i, n, lista) {
   const svc = i.type === "movie" ? state.servizi.radarr : state.servizi.sonarr;
   const acts = lista === "watchlist"
     ? (svc ? `<button type="button" class="tile-btn gold" data-act="richiedi" data-id="${esc(i.id)}">Richiedi</button>` : "") +
       `<button type="button" class="tile-btn" data-act="togli" data-id="${esc(i.id)}" title="Togli dalla watchlist">✕ Togli</button>`
-    : `<button type="button" class="tile-btn" data-act="ripristina" data-id="${esc(i.id)}" title="Torna a vederlo nelle sezioni">↺ Ripristina</button>`;
+    : lista === "preferiti"
+      ? (svc ? `<button type="button" class="tile-btn gold" data-act="richiedi" data-id="${esc(i.id)}">Richiedi</button>` : "") +
+        `<button type="button" class="tile-btn" data-act="unfav" data-id="${esc(i.id)}" title="Togli dai preferiti">♡ Togli</button>`
+      : `<button type="button" class="tile-btn" data-act="ripristina" data-id="${esc(i.id)}" title="Torna a vederlo nelle sezioni">↺ Ripristina</button>`;
   const html = cardHtml(i, n, { showRank: false }).replace(/ style="--i:\d+"/, "");
   return `<div class="tile ${lista === "ignorati" ? "dim" : ""}" style="--i:${Math.min(n, 18)}">${html}<div class="tile-actions">${acts}</div></div>`;
 }
@@ -628,6 +641,7 @@ function listaFilter(list) {
 
 const LISTA_EMPTY = {
   watchlist: ["La watchlist è vuota", "Apri un film o una serie e premi <b>＋ Watchlist</b> per metterlo da parte senza richiederlo subito."],
+  preferiti: ["Nessun preferito, per ora", "Apri un titolo che ami e premi <b>♥ Preferito</b>: avrà priorità nei suggerimenti AI e lo ritroverai sempre qui."],
   richieste: ["Nessuna richiesta, per ora", "Apri un titolo e premi “Richiedi”: i film vanno a Radarr, le serie a Sonarr."],
   ignorati: ["Nessun titolo ignorato", "Premi <b>⊘ Non mi interessa</b> nella scheda di un titolo per non vederlo più nelle sezioni e nei suggerimenti."],
 };
@@ -654,8 +668,10 @@ async function renderRequests(silent = false) {
     state.lista = "watchlist";
     renderFilters();
   }
+  const favCount = [...state.gusti.values()].filter((g) => g.mi_piace).length;
   const tabs = [
     ["watchlist", "Da vedere", state.liste.watchlist.size],
+    ["preferiti", "Preferiti", favCount],
     showReq ? ["richieste", "Richieste", state.requests.length] : null,
     ["ignorati", "Ignorati", state.liste.ignorati.size],
   ].filter(Boolean);
@@ -664,8 +680,12 @@ async function renderRequests(silent = false) {
 
   let body = "";
   const lista = state.lista;
-  const all = lista === "richieste" ? state.requests : [...state.liste[lista].values()];
-  const list = lista === "watchlist" ? sortItems(filtered("watchlist")) : listaFilter(all);
+  const all = lista === "richieste" ? state.requests
+    : lista === "preferiti" ? sourceItems("preferiti_cuore")
+    : [...state.liste[lista].values()];
+  const list = lista === "watchlist" ? sortItems(filtered("watchlist"))
+    : lista === "preferiti" ? sortItems(filtered("preferiti_cuore"))
+    : listaFilter(all);
   let active = 0;
   if (lista === "richieste") {
     active = list.filter((r) => r.download).length;
@@ -675,9 +695,9 @@ async function renderRequests(silent = false) {
         <div class="grid">${list.map(requestCardHtml).join("")}</div>
       </section>` : "";
   } else if (list.length) {
-    const title = lista === "watchlist"
-      ? (state.sort === "default" ? "Da vedere" : `Da vedere · ${SORT_LABELS[state.sort]}`)
-      : "Non mi interessano";
+    const baseTitle = lista === "watchlist" ? "Da vedere" : lista === "preferiti" ? "I miei preferiti" : "Non mi interessano";
+    const title = (lista === "watchlist" || lista === "preferiti") && state.sort !== "default"
+      ? `${baseTitle} · ${SORT_LABELS[state.sort]}` : baseTitle;
     const extra = lista === "ignorati" ? `<p class="note">Questi titoli non compaiono nelle sezioni e non ti vengono suggeriti.</p>` : "";
     body = `<section class="block">
         <div class="block-head"><h2>${title}</h2><span class="count">${plural(list.length, "titolo", "titoli")}</span></div>${extra}
@@ -806,7 +826,7 @@ function renderForYou(items) {
   const mine = filtered("preferiti").sort((a, b) => (b.voto ?? -1) - (a.voto ?? -1) || (b.mi_piace ? 1 : 0) - (a.mi_piace ? 1 : 0));
   if (!sg.gusti && !(sg.ai && sg.visti?.length) && !items.length) {
     content.innerHTML = `<div class="req-empty"><h3>Nessun giudizio</h3>
-      <p>Valuta film e serie con <b>♥ Mi piace</b>, le stelle e le note. Con la ricerca trovi qualsiasi titolo, anche dei decenni passati.</p></div>`;
+      <p>Valuta film e serie con <b>♥ Preferito</b>, le stelle e le note. Con la ricerca trovi qualsiasi titolo, anche dei decenni passati.</p></div>`;
     return;
   }
   const films = items.filter((it) => it.type === "movie"), series = items.filter((it) => it.type !== "movie");
@@ -991,7 +1011,8 @@ function setView(view, { updateHash = true } = {}) {
   state.view = view;
   if (view !== "richieste") localSet("view", view);
   document.body.classList.toggle("view-richieste", view === "richieste");
-  document.body.classList.toggle("lista-no-filters", view === "richieste" && state.lista !== "watchlist");
+  document.body.classList.toggle("lista-no-filters",
+    view === "richieste" && state.lista !== "watchlist" && state.lista !== "preferiti");
   document.querySelectorAll(".tab").forEach((t) => {
     t.classList.toggle("active", t.dataset.view === view);
     t.setAttribute("aria-selected", t.dataset.view === view);
@@ -1178,6 +1199,17 @@ content.addEventListener("click", async (e) => {
       } else if (act === "togli" || act === "ripristina") {
         actBtn.disabled = true;
         await setLista(act === "togli" ? "watchlist" : "ignorati", findItem(id), false);
+      } else if (act === "unfav") {
+        actBtn.disabled = true;
+        const r = await fetch(`/api/gusti/${encodeURIComponent(id)}`, {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mi_piace: false }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Non sono riuscito a salvare.");
+        if (body.gusto) state.gusti.set(id, body.gusto);
+        else state.gusti.delete(id);
+        attachPersonal();
+        rerender();
       } else if (act === "richiedi") {
         const i = findItem(id);
         if (!i) return;

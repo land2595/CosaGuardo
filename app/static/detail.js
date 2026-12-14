@@ -459,7 +459,7 @@ function renderTaste(i) {
   const like = $("#d-like");
   like.classList.toggle("on", !!g.mi_piace);
   like.setAttribute("aria-pressed", !!g.mi_piace);
-  like.querySelector("span").textContent = g.mi_piace ? "Ti piace" : "Mi piace";
+  like.querySelector("span").textContent = g.mi_piace ? "Tra i preferiti" : "Preferito";
   const v = g.voto ?? null;
   $("#d-stars").innerHTML =
     `<button type="button" class="zero ${v === 0 ? "on" : ""}" data-v="0" role="radio" aria-checked="${v === 0}" title="0 stelle: non mi è piaciuto">0</button>` +

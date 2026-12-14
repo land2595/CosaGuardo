@@ -1,5 +1,5 @@
 export const VIEWS = ["per_te", "novita", "migliori", "prossimamente", "bambini"];
-export const LISTE_TABS = ["watchlist", "richieste", "ignorati"];
+export const LISTE_TABS = ["watchlist", "preferiti", "richieste", "ignorati"];
 
 export function localGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 export function localSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignora */ } }

@@ -145,7 +145,7 @@ def test_prompt_contains_tastes():
              {"id": "tv-2", "type": "tv", "title": "Lost", "year": "2004", "voto": 1, "note": ""}]
     p = build_prompt(gusti, {"tv-1396": {"titolo": "Breaking Bad", "voto": 9.5, "stato": "Completed"},
                              "movie-9": {"titolo": "Heat", "voto": None, "stato": "Completed"}}, ["Netflix"])
-    assert "Il sorpasso [film, 1962]: mi piace, voto 5/5. Note: \"Il ritmo e l'amarezza del finale\"" in p
+    assert "Il sorpasso [film, 1962]: preferito in assoluto, voto 5/5. Note: \"Il ritmo e l'amarezza del finale\"" in p
     assert "Lost [serie, 2004]: voto 1/5" in p
     assert "Breaking Bad: 9.5/10" in p and "Heat" in p and "Netflix" in p
     assert f"dal {date.today().year - 50}" in p
@@ -730,6 +730,29 @@ def test_salvage_notes_and_dropped_stream_and_truncation_retry(app_client, monke
     assert calls[0][0] == "medium" and "100 film e 100 serie TV" in calls[0][1]
     assert calls[1][0] == "low" and "50 film e 50 serie TV" in calls[1][1]
     assert main.consigli.data["errore"] is None and len(main.consigli.data["titoli"]) == 1
+
+
+def test_automatic_taste_pattern_extraction(app_client, monkeypatch):
+    seen: dict = {}
+
+    async def fake_ask(self, prompt, effort="medium"):
+        seen["prompt"] = prompt
+        return {"profilo": "Ama: thriller", "suggerimenti": [
+            {"titolo": "Il mare d'inverno", "titolo_originale": "Il mare d'inverno", "anno": 1986,
+             "tipo": "film", "motivo": "Stesso regista Paolo Registi."}]}
+
+    monkeypatch.setattr(Consigli, "ask", fake_ask)
+    main.consigli.api_key = "k"
+    # L'utente NON scrive nessuna nota: segna due film dello stesso regista/attrice come preferiti/voto alto
+    app_client.put("/api/gusti/movie-1001", json={"mi_piace": True, "voto": 5})
+    app_client.put("/api/gusti/movie-1002", json={"voto": 4})
+    asyncio.run(main._generate())
+    prompt = seen["prompt"]
+    assert "Pattern rilevati automaticamente" in prompt
+    assert "Paolo Registi" in prompt
+    assert "Giulia Neri" in prompt
+    assert "Trama:" in prompt
+
 
 
 

@@ -74,10 +74,11 @@ SCHEMA = {
 SYSTEM = (
     "Sei un critico cinematografico e televisivo con una conoscenza enciclopedica di film e serie TV "
     "di tutto il mondo. Consigli titoli a una persona che vive in Italia partendo dai suoi gusti reali: "
-    "cosa le e' piaciuto, i voti che ha dato e soprattutto le note in cui spiega cosa l'ha colpita. "
-    "Scegli titoli che condividono quelle qualita' (tono, temi, stile di regia o scrittura, ritmo, "
-    "tipo di personaggi), non solo lo stesso genere. Tieni una memoria dei suoi gusti che affini ogni "
-    "volta, imparando da come reagisce ai titoli che le hai gia' consigliato. Rispondi sempre in italiano."
+    "i suoi preferiti, i voti, le note e i pattern che estrapoli tu stesso analizzando attori ricorrenti, "
+    "registi/creatori, generi, temi delle trame, atmosfera, ritmo, epoche e tipo di personaggi — anche "
+    "quando l'utente non ha scritto nessuna nota. Scegli titoli che condividono quelle qualita' profonde, "
+    "non solo lo stesso genere. Tieni una memoria dei suoi gusti che affini ogni volta, imparando anche "
+    "da come reagisce ai titoli che le hai gia' consigliato. Rispondi sempre in italiano."
 )
 PROFILE_SECTIONS = ("Ama", "Non ama", "Autori e interpreti", "Toni e temi", "Da esplorare")
 PROFILE_CHARS = 2000
@@ -121,7 +122,7 @@ def reactions(storico: list[dict], gusti: list[dict], visti: dict[str, dict],
     for g in gusti:
         if g["id"] not in past:
             continue
-        bits = ["mi piace" if g.get("mi_piace") else None,
+        bits = ["preferito" if g.get("mi_piace") else None,
                 f"voto {g['voto']}/5" if g.get("voto") is not None else None,
                 f'note: "{g["note"]}"' if g.get("note") else None]
         out.append(f"- {g.get('title')} ({g.get('year') or '?'}): " + ", ".join(b for b in bits if b))
@@ -133,29 +134,130 @@ def reactions(storico: list[dict], gusti: list[dict], visti: dict[str, dict],
     return out
 
 
+def analyze_tastes(gusti: list[dict], details: dict[str, dict] | None = None,
+                   ignorati: list[dict] | None = None) -> list[str]:
+    """Estrapola automaticamente pattern ricorrenti (generi, registi, attori, epoche) dai titoli giudicati."""
+    details = details or {}
+    ignorati = ignorati or []
+    pos_genres: Counter[str] = Counter()
+    neg_genres: Counter[str] = Counter()
+    directors: dict[str, list[str]] = {}
+    dir_score: Counter[str] = Counter()
+    actors: dict[str, list[str]] = {}
+    act_score: Counter[str] = Counter()
+    decades: Counter[str] = Counter()
+
+    for g in gusti:
+        fav = bool(g.get("mi_piace"))
+        voto = g.get("voto")
+        title = g.get("title") or ""
+        info = details.get(g.get("id") or "") or {}
+        genres = g.get("genres") or info.get("generi") or []
+
+        if fav or (voto is not None and voto >= 4):
+            w = (3 if fav else 0) + (3 if voto == 5 else 2 if voto == 4 else 1)
+            for gen in genres:
+                pos_genres[gen] += w
+            for r in info.get("regia") or []:
+                name = r.get("nome") if isinstance(r, dict) else str(r)
+                if name:
+                    dir_score[name] += w
+                    directors.setdefault(name, [])
+                    if title and title not in directors[name]:
+                        directors[name].append(title)
+            for c in (info.get("cast") or [])[:6]:
+                name = c.get("nome") if isinstance(c, dict) else str(c)
+                if name:
+                    act_score[name] += w
+                    actors.setdefault(name, [])
+                    if title and title not in actors[name]:
+                        actors[name].append(title)
+            year_s = str(g.get("year") or "")[:4]
+            if year_s.isdigit():
+                dec = f"anni {(int(year_s) // 10) * 10}"
+                decades[dec] += w
+        elif voto is not None and voto <= 2:
+            w = 2 if voto <= 1 else 1
+            for gen in genres:
+                neg_genres[gen] += w
+
+    for ig in ignorati:
+        for gen in ig.get("genres") or []:
+            neg_genres[gen] += 1
+
+    lines: list[str] = []
+    top_pos = [k for k, _ in pos_genres.most_common(6)]
+    if top_pos:
+        lines.append("- Generi piu' amati: " + ", ".join(top_pos))
+    top_neg = [k for k, _ in neg_genres.most_common(6) if k not in set(top_pos[:3])][:4]
+    if top_neg:
+        lines.append("- Generi meno apprezzati o scartati: " + ", ".join(top_neg))
+    top_dirs = [
+        f"{name} ({', '.join(directors[name][:3])})"
+        for name, score in dir_score.most_common(12)
+        if len(directors[name]) >= 2 or score >= 5
+    ][:6]
+    if top_dirs:
+        lines.append("- Registi/creatori ricorrenti o dei preferiti: " + "; ".join(top_dirs))
+    top_acts = [
+        f"{name} ({', '.join(actors[name][:3])})"
+        for name, _ in act_score.most_common(15)
+        if len(actors[name]) >= 2
+    ][:8]
+    if top_acts:
+        lines.append("- Attori ricorrenti nei titoli amati: " + "; ".join(top_acts))
+    top_dec = [d for d, _ in decades.most_common(3)]
+    if top_dec:
+        lines.append("- Epoche piu' apprezzate: " + ", ".join(top_dec))
+    return lines
+
+
 def build_prompt(gusti: list[dict], visti: dict[str, dict], platforms: list[str],
                  films: int = HOW_MANY_FILMS, series: int = HOW_MANY_SERIES,
                  watchlist: list[dict] | None = None, ignorati: list[dict] | None = None,
-                 profilo: str = "", storico: list[dict] | None = None) -> str:
+                 profilo: str = "", storico: list[dict] | None = None,
+                 details: dict[str, dict] | None = None) -> str:
     """Il profilo dei gusti spiegato al modello."""
     first_year = date.today().year - YEARS
     watchlist, ignorati, storico = watchlist or [], ignorati or [], storico or []
+    details = details or {}
     parts = [("La tua memoria dei miei gusti (l'hai scritta tu le volte scorse; se l'ho corretta io, "
               "le mie correzioni valgono piu' di tutto):\n" + profilo) if profilo.strip()
              else "La memoria dei miei gusti e' ancora vuota: questa e' la prima volta."]
+
+    patterns = analyze_tastes(gusti, details, ignorati)
+    if patterns:
+        parts.append("Pattern rilevati automaticamente dai miei titoli giudicati (usali per dedurre "
+                     "perche' questi titoli mi sono piaciuti anche senza note esplicite):\n" + "\n".join(patterns))
+
     lines = []
-    for g in sorted(gusti, key=lambda g: (g.get("voto") is None, -(g.get("voto") or 0), not g.get("mi_piace"))):
-        bits = ["mi piace" if g.get("mi_piace") else None,
+    for g in sorted(gusti, key=lambda g: (not g.get("mi_piace"), g.get("voto") is None, -(g.get("voto") or 0))):
+        bits = ["preferito in assoluto" if g.get("mi_piace") else None,
                 f"voto {g['voto']}/5" if g.get("voto") is not None else None]
         desc = f"- {g.get('title')}"
         if g.get("original_title") and g["original_title"] != g.get("title"):
             desc += f" ({g['original_title']})"
-        desc += f" [{'film' if g.get('type') == 'movie' else 'serie'}, {g.get('year') or '?'}]"
+        info = details.get(g.get("id") or "") or {}
+        meta = [f"{'film' if g.get('type') == 'movie' else 'serie'}, {g.get('year') or '?'}"]
+        genres = g.get("genres") or info.get("generi") or []
+        if genres:
+            meta.append("/".join(genres[:3]))
+        regia = [r.get("nome") for r in (info.get("regia") or [])[:2] if isinstance(r, dict) and r.get("nome")]
+        if regia:
+            meta.append("regia: " + ", ".join(regia))
+        cast = [c.get("nome") for c in (info.get("cast") or [])[:4] if isinstance(c, dict) and c.get("nome")]
+        if cast:
+            meta.append("cast: " + ", ".join(cast))
+        desc += f" [{' · '.join(meta)}]"
         desc += ": " + ", ".join(b for b in bits if b) if any(bits) else ""
         if g.get("note"):
             desc += f'. Note: "{g["note"]}"'
+        elif (g.get("mi_piace") or (g.get("voto") or 0) >= 4 or (g.get("voto") is not None and g.get("voto") <= 1)) and g.get("overview"):
+            snippet = " ".join(str(g["overview"]).split())[:180].rstrip(",;: ")
+            if snippet:
+                desc += f". Trama: {snippet}…"
         lines.append(desc)
-    parts.append("Ecco i miei giudizi (voto da 0 a 5 stelle):\n" + ("\n".join(lines) or "(nessuno, per ora)"))
+    parts.append("Ecco i miei giudizi (preferiti ♥ e voti da 0 a 5 stelle):\n" + ("\n".join(lines) or "(nessuno, per ora)"))
 
     # Yamtrack tiene anche i titoli "da vedere" (Planning) e quelli abbandonati: non sono visti
     watched = [v for v in visti.values() if v.get("titolo") and v.get("stato") in SEEN_STATES]
@@ -194,14 +296,16 @@ def build_prompt(gusti: list[dict], visti: dict[str, dict], platforms: list[str]
         "nessuno dei titoli elencati sopra (ne' i loro sequel se ho dato un voto basso). "
         f"Se puoi, preferisci titoli disponibili in Italia su: {', '.join(platforms) or 'qualsiasi piattaforma'}. "
         "Per ogni titolo indica titolo italiano, titolo originale, anno esatto di uscita, tipo e il motivo "
-        "in una frase breve legata ai miei gusti (cita le mie note quando servono). Ordina film e serie dal "
-        "piu' adatto a me."
+        "in una frase breve (max 15 parole) che spieghi il legame concreto con i miei gusti (regista, attori, "
+        "temi, atmosfera o note). Ordina film e serie dal piu' adatto a me."
     )
     parts.append(
         "Nel campo «profilo», che scrivi per primo, riscrivi la memoria dei miei gusti, che userai la prossima "
         "volta. Regole:\n"
-        "- Basala SOLO sui miei giudizi elencati sopra (mi piace, stelle e note) e sulle mie correzioni alla "
-        "memoria. Non dedurre gusti da titoli visti senza giudizio, watchlist, liste, scartati o suggerimenti.\n"
+        "- Basala SOLO sui miei giudizi elencati sopra (preferiti, stelle, note, cast, regia, generi e trame dei "
+        "titoli giudicati) e sulle mie correzioni alla memoria. Estrapola tu i motivi ricorrenti (registi, attori, "
+        "temi, atmosfere, categorie) anche quando non ho scritto note. Non dedurre gusti da titoli visti senza "
+        "giudizio, watchlist, liste, scartati o suggerimenti.\n"
         "- Come esempi puoi citare solo titoli che ho giudicato; mai altri titoli, nemmeno famosi. Non inventare: "
         "se i giudizi dicono poco, scrivi poco.\n"
         f"- Esattamente {len(PROFILE_SECTIONS)} righe, una per voce e ogni voce una sola volta, nell'ordine: "
@@ -630,13 +734,27 @@ class Consigli:
             return False
         return not self.data.get("titoli") or self.stale(gusti_modified)
 
+    async def _enrich_tastes(self, catalog, gusti_items: list[dict]) -> dict[str, dict]:
+        """Carica generi, regia/creatori e cast dei titoli giudicati piu' rilevanti per estrapolare i pattern."""
+        ranked = sorted(
+            [g for g in gusti_items if g.get("type") in ("movie", "tv") and g.get("tmdb_id")],
+            key=lambda g: (not g.get("mi_piace"), g.get("voto") is None, -(g.get("voto") or 0)),
+        )[:35]
+        if not ranked:
+            return {}
+        res = await asyncio.gather(
+            *(catalog.scheda(g["type"], g["tmdb_id"]) for g in ranked),
+            return_exceptions=True,
+        )
+        return {g["id"]: sc for g, sc in zip(ranked, res) if isinstance(sc, dict)}
+
     async def generate(self, catalog, gusti, visti: dict[str, dict], platforms: list[str], liste=None,
                        profilo=None) -> None:
         """Ricalcola i suggerimenti e li salva. Gli errori finiscono in data["errore"]."""
         if self.running:
             return
         self.running = True
-        self.stage = "Preparo i tuoi gusti…"
+        self.stage = "Analizzo cast, regia e temi dei tuoi titoli…"
         self._last_try = time.monotonic()
         modified = gusti.modified
         try:
@@ -644,9 +762,10 @@ class Consigli:
             ignorati = liste.items("ignorati") if liste else []
             exclude = {g["id"] for g in gusti.items} | set(visti) | {i["id"] for i in watchlist + ignorati}
             if self.configured:
+                details = await self._enrich_tastes(catalog, gusti.items)
                 prompt = build_prompt(gusti.items, visti, platforms, watchlist=watchlist, ignorati=ignorati,
                                       profilo=profilo.text if profilo else "",
-                                      storico=profilo.history if profilo else [])
+                                      storico=profilo.history if profilo else [], details=details)
                 self.stage = f"{self.label} sta scegliendo i titoli…"
                 try:
                     answer = await self.ask(prompt)
@@ -656,7 +775,7 @@ class Consigli:
                     lighter = build_prompt(gusti.items, visti, platforms, films=50, series=50,
                                            watchlist=watchlist, ignorati=ignorati,
                                            profilo=profilo.text if profilo else "",
-                                           storico=profilo.history if profilo else [])
+                                           storico=profilo.history if profilo else [], details=details)
                     answer = await self.ask(lighter, effort="low")
                 raw = answer if isinstance(answer, list) else answer.get("suggerimenti") or []
                 memory = "" if isinstance(answer, list) else str(answer.get("profilo") or "").strip()
@@ -726,9 +845,9 @@ class Consigli:
         return items
 
     async def _from_tmdb(self, catalog, gusti: list[dict], exclude: set[str]) -> list[dict]:
-        """Senza AI: i titoli consigliati da TMDB per quelli che ti sono piaciuti di piu'."""
+        """Senza AI: i titoli consigliati da TMDB per i preferiti e i titoli con voto piu' alto."""
         liked = [g for g in gusti if g.get("mi_piace") or (g.get("voto") or 0) >= 4]
-        liked.sort(key=lambda g: -(g.get("voto") or 3))
+        liked.sort(key=lambda g: (not g.get("mi_piace"), -(g.get("voto") or 3)))
         if not liked:
             return []
         async with catalog._client() as client:
@@ -743,8 +862,9 @@ class Consigli:
             for g, lst in zip(liked, recs):
                 if isinstance(lst, Exception):
                     continue
+                weight = (g.get("voto") or 3) + (2 if g.get("mi_piace") else 0)
                 for rank, key in enumerate(lst[:20]):
-                    votes[key] += (g.get("voto") or 3) * (20 - rank)
+                    votes[key] += weight * (20 - rank)
                     source.setdefault(key, g.get("title") or "")
             ranked = [k for k, _ in votes.most_common() if f"{k[0]}-{k[1]}" not in exclude]
             best = ([k for k in ranked if k[0] == "movie"][:HOW_MANY_FILMS] +
